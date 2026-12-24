@@ -1,8 +1,8 @@
-"""One entry point for every report format (command line and interactive mode)."""
+"""One entry point for every report format."""
 
 from collections.abc import Sequence
 
-from repovet.engine.loader import Rule
+from repovet.catalog import RuleDef
 from repovet.models import ScanResult, Severity
 from repovet.report import html, json_out, sarif, terminal
 
@@ -13,7 +13,7 @@ EXTENSIONS = {"text": "txt", "json": "json", "sarif": "sarif", "html": "html"}
 def render(
     fmt: str,
     result: ScanResult,
-    rules: Sequence[Rule],
+    rules: Sequence[RuleDef],
     *,
     min_severity: Severity = Severity.INFO,
     color: bool = False,

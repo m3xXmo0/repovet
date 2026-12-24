@@ -11,18 +11,19 @@ import io
 import os
 import sys
 import traceback
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from repovet import __version__, interactive
+from repovet import __version__
+from repovet.catalog import RuleCatalog
 from repovet.comparison import diff_exit_code
 from repovet.differencing import compare_revisions
-from repovet.engine.loader import RuleError, RuleSet
 from repovet.limits import DEFAULT_LIMITS, format_size, parse_size
 from repovet.models import AREAS, Severity
 from repovet.report import diff_out, formats, terminal
 from repovet.report.formats import FORMATS
 from repovet.report.sanitize import sanitize, sanitize_path
+from repovet.rules_custom import CustomRuleError
 from repovet.scanning import (
     Scanned,
     ScanOptions,
@@ -47,6 +48,8 @@ EXIT_USAGE = 2
 EXIT_ABORTED = 3
 
 _LEVELS = [s.label for s in Severity]
+# Optional bearer token for an --ai-triage endpoint (never needed for a local model).
+AI_KEY_VARIABLE = "REPOVET_AI_API_KEY"
 
 __all__ = ["EXIT_ABORTED", "EXIT_FINDINGS", "EXIT_OK", "EXIT_USAGE", "UsageError", "main"]
 
@@ -72,11 +75,17 @@ def _remote_options() -> argparse.ArgumentParser:
     """Options for URL targets, shared by ``scan`` and ``clone``."""
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument(
+        "--online",
+        action="store_true",
+        help="opt in to GitHub API queries for the trust area (repository age, owner, "
+        "stars, fork, whether HEAD exists there). An optional token is read from "
+        "GITHUB_TOKEN or GH_TOKEN. Default: offline",
+    )
+    common.add_argument(
         "--offline",
         action="store_true",
-        help="no GitHub API queries for the trust area (the analysis itself is always "
-        "offline; a URL target is still cloned). An optional token is read from "
-        "GITHUB_TOKEN or GH_TOKEN",
+        help="forbid all network enrichment: no GitHub API and no --ai-triage (the "
+        "default is already offline; a URL target is still cloned)",
     )
     common.add_argument(
         "--ref",
@@ -159,8 +168,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="repovet",
         description="Statically check an untrusted Git repository before running anything "
-        "from it. repovet never executes code from the repository. Run it without "
-        "arguments in a terminal for a menu.",
+        "from it. repovet never executes code from the repository. The analysis is "
+        "offline unless you pass --online or --ai-triage.",
     )
     parser.add_argument("--version", action="version", version=f"repovet {__version__}")
     commands = parser.add_subparsers(dest="command", metavar="COMMAND", required=True)
@@ -194,6 +203,25 @@ def build_parser() -> argparse.ArgumentParser:
         "--output",
         metavar="FILE",
         help="write the report to FILE instead of stdout (never inside the checked folder)",
+    )
+    scan.add_argument(
+        "--ai-triage",
+        metavar="URL",
+        help="opt in to an advisory AI second opinion on the top findings from an "
+        "OpenAI-compatible chat completions endpoint (localhost only unless "
+        f"--ai-triage-allow-remote; optional token in {AI_KEY_VARIABLE}). It never "
+        "changes findings, the verdict or the exit code",
+    )
+    scan.add_argument(
+        "--ai-triage-model",
+        default="llama3.2",
+        metavar="MODEL",
+        help="model name sent to the --ai-triage endpoint (default: llama3.2)",
+    )
+    scan.add_argument(
+        "--ai-triage-allow-remote",
+        action="store_true",
+        help="allow a non-localhost HTTPS --ai-triage endpoint (finding excerpts are sent to it)",
     )
     scan.add_argument(
         "--details",
@@ -269,8 +297,13 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _options(args: argparse.Namespace, target: str) -> ScanOptions:
+    online = getattr(args, "online", False)
+    ai_triage = getattr(args, "ai_triage", None)
+    if args.offline and (online or ai_triage):
+        _note("--offline wins: no GitHub API queries and no AI triage")
     return ScanOptions(
         target,
+        online=online,
         offline=args.offline,
         ref=getattr(args, "ref", None),
         keep_clone=getattr(args, "keep_clone", False),
@@ -281,6 +314,10 @@ def _options(args: argparse.Namespace, target: str) -> ScanOptions:
         max_file_size=args.max_file_size,
         include_env_dirs=args.include_env_dirs,
         environ=dict(os.environ),
+        ai_triage=ai_triage,
+        ai_triage_model=getattr(args, "ai_triage_model", "llama3.2"),
+        ai_triage_allow_remote=getattr(args, "ai_triage_allow_remote", False),
+        ai_triage_api_key=os.environ.get(AI_KEY_VARIABLE) or None,
     )
 
 
@@ -335,6 +372,12 @@ def _emit(args: argparse.Namespace, scanned: Scanned, output: Path | None) -> in
     return EXIT_FINDINGS if fails(scanned.result, Severity.parse(args.fail_on)) else EXIT_OK
 
 
+def _can_ask(stdin: object, environ: Mapping[str, str]) -> bool:
+    """Questions only when someone can answer: stdin is a terminal, not in CI."""
+    isatty = getattr(stdin, "isatty", None)
+    return not environ.get("CI") and callable(isatty) and bool(isatty())
+
+
 def _confirm(prompt: str) -> bool:
     sys.stdout.write(prompt)
     sys.stdout.flush()
@@ -353,7 +396,7 @@ def _clone(args: argparse.Namespace) -> int:
     except checkout.CheckoutError as exc:
         raise UsageError(str(exc)) from None
     fail_on = Severity.parse(args.fail_on)
-    asking = interactive.can_ask(sys.stdin, os.environ)
+    asking = _can_ask(sys.stdin, os.environ)
     with scan_remote(options, _note) as (scanned, cloned):
         result = scanned.result
         color = not args.no_color and terminal.color_wanted(os.environ)
@@ -413,7 +456,7 @@ def _report_clone(dest: Path, written: checkout.Written) -> None:
     )
 
 
-def _rules_markdown(rules: RuleSet, area: str | None) -> str:
+def _rules_markdown(rules: RuleCatalog, area: str | None) -> str:
     blocks: list[str] = []
     for info in AREAS.values():
         selected = sorted(
@@ -437,7 +480,7 @@ def _rules_markdown(rules: RuleSet, area: str | None) -> str:
 
 
 def _rules_list(args: argparse.Namespace) -> int:
-    rules = load_rule_dirs(args.rules)
+    rules, _custom = load_rule_dirs(args.rules)
     if args.markdown:
         sys.stdout.write(_rules_markdown(rules, args.area))
         return EXIT_OK
@@ -469,13 +512,6 @@ def _note(message: str) -> None:
 def main(argv: Sequence[str] | None = None) -> int:
     _configure_stdio()
     arguments = sys.argv[1:] if argv is None else list(argv)
-    if not arguments and interactive.wanted(sys.stdin, sys.stdout, os.environ):
-        try:
-            return interactive.run(sys.stdin, sys.stdout, os.environ)
-        except KeyboardInterrupt:
-            sys.stdout.write("\n")
-            _error("interrupted")
-            return EXIT_ABORTED
     parser = build_parser()
     try:
         args = parser.parse_args(arguments)
@@ -489,7 +525,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "clone":
             return _clone(args)
         return _rules_list(args)
-    except (UsageError, RuleError, RevisionError) as exc:
+    except (UsageError, CustomRuleError, RevisionError) as exc:
         _error(str(exc))
         return EXIT_USAGE
     except (remote.CloneError, GitObjectError, RevisionIncomplete) as exc:

@@ -1,9 +1,21 @@
-"""What all report formats share: order of findings, filtering, grouping, fixed wording."""
+"""What all report formats share: order of findings, filtering, grouping, fixed wording,
+and the verdict, inventory and AI triage blocks."""
 
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from repovet.models import Finding, ScanResult, Severity, counted
+from repovet.models import (
+    SCENARIOS,
+    Finding,
+    ScanResult,
+    ScenarioStatus,
+    Severity,
+    SurfaceItem,
+    TriageOpinion,
+    Verdict,
+    counted,
+)
+from repovet.report.sanitize import sanitize, sanitize_path
 
 # Findings of these levels get their explanation (Why/Do) in the compact reports by
 # default; --details shows it for all.
@@ -148,3 +160,86 @@ def severity_counts(findings: Sequence[Finding]) -> list[tuple[Severity, int]]:
     counted again; their chain finding counts for them."""
     tally = counted(findings)
     return [(s, sum(1 for f in tally if f.severity == s)) for s in reversed(Severity)]
+
+
+# --- verdict, inventory, AI triage -----------------------------------------------
+
+STATUS_LABELS = {
+    ScenarioStatus.BLOCK: "BLOCK",
+    ScenarioStatus.REVIEW: "REVIEW",
+    ScenarioStatus.NO_FINDINGS: "NO FINDINGS",
+}
+SCENARIO_LABELS = {name: name.upper() for name in SCENARIOS}
+TRIAGE_NOTE = (
+    "Advisory only: an AI model's second opinion on the top findings. It never changes "
+    "findings, severities, the verdict or the exit code."
+)
+TRIAGE_LABELS = {
+    "likely_malicious": "likely malicious",
+    "likely_benign": "likely benign",
+    "unsure": "unsure",
+}
+
+
+def step_role(position: int, total: int) -> str:
+    """Role of a chain step: the entry point first, the dangerous code (sink) last."""
+    if position == 1:
+        return "entry"
+    return "sink" if position == total else "helper"
+
+
+def verdict_data(verdict: Verdict) -> dict[str, object]:
+    return {
+        "overall": verdict.overall.value,
+        "headline": sanitize(verdict.headline, None),
+        "coverage_incomplete": verdict.coverage_incomplete,
+        "scenarios": [
+            {
+                "scenario": item.scenario,
+                "status": item.status.value,
+                "findings": item.findings,
+                "surfaces": item.surfaces,
+                "reason": sanitize(item.reason, None),
+            }
+            for item in verdict.scenarios
+        ],
+    }
+
+
+def inventory_data(items: Sequence[SurfaceItem]) -> list[dict[str, object]]:
+    return [
+        {
+            "surface": sanitize(item.surface, None),
+            "scenario": item.scenario,
+            "path": sanitize_path(item.path),
+            "summary": sanitize(item.summary, None),
+            "rule_id": item.rule_id,
+        }
+        for item in sorted(items, key=inventory_key)
+    ]
+
+
+def triage_data(opinions: Sequence[TriageOpinion]) -> list[dict[str, object]]:
+    return [
+        {
+            "finding_fingerprint": item.finding_fingerprint,
+            "rule_id": item.rule_id,
+            "opinion": item.opinion,
+            "reason": sanitize(item.reason, None),
+            "advisory": True,
+        }
+        for item in opinions
+    ]
+
+
+def inventory_key(item: SurfaceItem) -> tuple[int, str, str, str]:
+    order = SCENARIOS.index(item.scenario) if item.scenario in SCENARIOS else len(SCENARIOS)
+    return (order, item.path, item.surface, item.summary)
+
+
+def triage_target(result: ScanResult, opinion: TriageOpinion) -> Finding | None:
+    """The finding an AI opinion is about (matched by fingerprint)."""
+    for finding in result.findings:
+        if finding.fingerprint == opinion.finding_fingerprint:
+            return finding
+    return None

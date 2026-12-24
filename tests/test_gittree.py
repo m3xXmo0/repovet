@@ -6,9 +6,8 @@ from pathlib import Path
 import pytest
 
 from gitrepo import CommitSpec, build_repo, local_transport
-from helpers import builtin_rules
-from repovet.engine.context import ScanContext
-from repovet.engine.runner import run_rules
+from repovet.catalog import default_catalog
+from repovet.engine import run_v2_scan
 from repovet.limits import DEFAULT_LIMITS, Limits
 from repovet.models import CoverageCollector
 from repovet.sources.gitobjects import GitObjectError, GitObjects, is_hex_id
@@ -64,11 +63,12 @@ def test_files_links_submodules_and_skipped_entries(tmp_path: Path) -> None:
 def test_rules_see_links_from_git(tmp_path: Path) -> None:
     tree, coverage, objects = _tree(tmp_path, {"docs/link": {"symlink": "../../etc/passwd"}})
     with objects:
-        ctx = ScanContext(tree, builtin_rules(), DEFAULT_LIMITS, coverage)
-        rule = builtin_rules().get("RC-BIN-011")
-        assert rule is not None
-        findings = run_rules([rule], ctx)
-    assert [f.location.path for f in findings if f.location] == ["docs/link"]
+        findings, _, _, _, _ = run_v2_scan(
+            tree, default_catalog(), limits=DEFAULT_LIMITS, coverage=coverage
+        )
+    assert [f.location.path for f in findings if f.rule_id == "RC-BIN-011" and f.location] == [
+        "docs/link"
+    ]
 
 
 def test_file_limit_and_depth(tmp_path: Path) -> None:

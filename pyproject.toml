@@ -1,13 +1,21 @@
 [project]
 name = "repovet"
-version = "0.5.2"
+version = "2.0.0"
 description = "Vet a Git repository before you run it."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "m3xXmo0" }]
 requires-python = ">=3.12"
-dependencies = ["PyYAML==6.0.3", "dulwich==1.2.17"]
+dependencies = [
+    "PyYAML==6.0.3",
+    "dulwich==1.2.17",
+    "tree-sitter>=0.27.0",
+    "tree-sitter-bash>=0.25.1",
+    "tree-sitter-javascript>=0.25.0",
+    "tree-sitter-rust>=0.24.2",
+    "tree-sitter-typescript>=0.23.2",
+]
 keywords = [
     "security",
     "supply-chain",
@@ -74,6 +82,7 @@ include = [
     "/docs",
     "/scripts",
     "/README.md",
+    "/MANUAL.md",
     "/RULES.md",
     "/LICENSE",
     "/CHANGELOG.md",
@@ -89,6 +98,8 @@ exclude = [
     "*.py[cod]",
     "/docs/fp-benchmark.json",
     "/scripts/corpus-baseline.json",
+    "/docs/OVERNIGHT_LOG.md",
+    "/docs/V2_ARCHITECTURE.md",
 ]
 
 [tool.uv]
@@ -123,8 +134,10 @@ ignore = [
 "src/repovet/sources/gitmeta.py" = ["PTH"]
 # The one module that fetches from the network (dulwich.client).
 "src/repovet/sources/remote.py" = ["TID251"]
-# The one module that opens connections to the GitHub API (urllib, HTTPS only).
-"src/repovet/github/transport.py" = ["TID251"]
+# The one module that opens connections to the GitHub API (urllib, HTTPS only, --online).
+"src/repovet/online.py" = ["TID251"]
+# Strictly opt-in AI triage HTTP transport (lazy imported only when --ai-triage is passed).
+"src/repovet/ai/transport.py" = ["TID251"]
 "tests/**" = ["S101", "PLC0415"]
 # The network lock has to replace socket objects (and its test uses them).
 "tests/conftest.py" = ["TID251"]
@@ -164,19 +177,19 @@ ban-relative-imports = "all"
 "pickle".msg = "Unsafe deserialization."
 "marshal".msg = "Unsafe deserialization."
 "shelve".msg = "Unsafe deserialization."
-"yaml.load".msg = "Use yaml.safe_load or repovet.parsers.structured."
-"yaml.load_all".msg = "Use yaml.safe_load or repovet.parsers.structured."
-"yaml.full_load".msg = "Use yaml.safe_load or repovet.parsers.structured."
-"yaml.full_load_all".msg = "Use yaml.safe_load or repovet.parsers.structured."
-"yaml.unsafe_load".msg = "Use yaml.safe_load or repovet.parsers.structured."
-"yaml.unsafe_load_all".msg = "Use yaml.safe_load or repovet.parsers.structured."
+"yaml.load".msg = "Use yaml.safe_load or repovet.analysis.structured."
+"yaml.load_all".msg = "Use yaml.safe_load or repovet.analysis.structured."
+"yaml.full_load".msg = "Use yaml.safe_load or repovet.analysis.structured."
+"yaml.full_load_all".msg = "Use yaml.safe_load or repovet.analysis.structured."
+"yaml.unsafe_load".msg = "Use yaml.safe_load or repovet.analysis.structured."
+"yaml.unsafe_load_all".msg = "Use yaml.safe_load or repovet.analysis.structured."
 "yaml.Loader".msg = "Use yaml.SafeLoader."
 "yaml.FullLoader".msg = "Use yaml.SafeLoader."
 "yaml.UnsafeLoader".msg = "Use yaml.SafeLoader."
 "webbrowser".msg = "repovet never opens programs."
 "socket".msg = "Local analysis is offline."
-"urllib.request".msg = "Network access only in sources/remote.py and github/."
-"http.client".msg = "Network access only in sources/remote.py and github/."
+"urllib.request".msg = "Network access only in sources/remote.py, online.py and ai/transport.py."
+"http.client".msg = "Network access only in sources/remote.py, online.py and ai/transport.py."
 "dulwich.client".msg = "Network access only in sources/remote.py."
 "dulwich.porcelain".msg = "Porcelain checks out work trees and honours repository config."
 "dulwich.index".msg = "No checkout: files are read from the object store."

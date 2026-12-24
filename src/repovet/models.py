@@ -1,4 +1,4 @@
-"""Data model shared by sources, engine, analyzers and report."""
+"""Data model shared by sources, engine, analyzers, verdict and report."""
 
 import enum
 from collections.abc import Sequence
@@ -43,6 +43,13 @@ class CoverageStatus(enum.StrEnum):
     UNSUPPORTED = "unsupported"
 
 
+class ScenarioStatus(enum.StrEnum):
+    NO_FINDINGS = "no_findings"
+    REVIEW = "review"
+    BLOCK = "block"
+
+
+SCENARIOS = ("install", "build", "editor", "ci", "agent", "git")
 CATEGORIES = ("danger", "trust", "provenance")
 
 
@@ -100,19 +107,50 @@ class Finding:
     rationale: str
     recommendation: str
     references: tuple[str, ...] = ()
-    # Where the file sits when that usually means it does not run: vendored, test,
-    # example or docs. A label only; the finding is reported all the same.
     context: str | None = None
-    # A chain finding: the steps from the entry point to the dangerous code.
     chain: Chain | None = None
-    # The id of the chain this finding is part of. It stays in the report but is not
-    # counted again in summaries and --fail-on (the chain finding counts for it).
     in_chain: str | None = None
-    # The rule's tags (for the report's action line; not part of the JSON report).
     tags: tuple[str, ...] = ()
     fingerprint: str = ""
-    # Digest of unshortened normalized match data; raw payloads are not retained.
     identity_material: str | None = None
+
+
+@dataclass(frozen=True)
+class SurfaceItem:
+    """An active execution/config surface recorded in the inventory (not an alarm itself)."""
+
+    surface: str
+    scenario: str
+    path: str
+    summary: str
+    rule_id: str | None = None
+
+
+@dataclass(frozen=True)
+class ScenarioVerdict:
+    scenario: str
+    status: ScenarioStatus
+    findings: int
+    surfaces: int
+    reason: str
+
+
+@dataclass(frozen=True)
+class Verdict:
+    overall: ScenarioStatus
+    headline: str
+    scenarios: tuple[ScenarioVerdict, ...]
+    coverage_incomplete: bool = False
+
+
+@dataclass(frozen=True)
+class TriageOpinion:
+    """Advisory AI second opinion attached only when --ai-triage is explicitly enabled."""
+
+    finding_fingerprint: str
+    rule_id: str
+    opinion: str  # "likely_malicious" | "likely_benign" | "unsure"
+    reason: str
 
 
 def counted(findings: Sequence[Finding]) -> list[Finding]:
@@ -128,7 +166,6 @@ class CoverageItem:
     reason: str
     count: int
     sample: tuple[str, ...] = ()
-    # Complete paths for machine comparisons; sample remains the terminal preview.
     paths: tuple[str, ...] = ()
 
 
@@ -138,7 +175,6 @@ class AreaResult:
     findings: list[Finding] = field(default_factory=list)
     coverage: list[CoverageItem] = field(default_factory=list)
     facts: dict[str, object] = field(default_factory=dict)
-    # (label, text) lines for the terminal profile; the data itself is in ``facts``.
     summary: list[tuple[str, str]] = field(default_factory=list)
 
 
@@ -155,12 +191,13 @@ class ScanResult:
     findings: list[Finding]
     coverage: list[CoverageItem]
     facts: dict[str, object] = field(default_factory=dict)
-    # Base URI for relative paths in SARIF (a URL target's GitHub blob URL).
     root_uri: str | None = None
-    # Terminal profile per category (e.g. provenance): (label, text) lines.
     summaries: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
     ruleset_digest: str = ""
     snapshot: dict[str, str] | None = None
+    inventory: list[SurfaceItem] = field(default_factory=list)
+    verdict: Verdict | None = None
+    triage: list[TriageOpinion] = field(default_factory=list)
 
 
 _STATUS_ORDER = {status: index for index, status in enumerate(CoverageStatus)}

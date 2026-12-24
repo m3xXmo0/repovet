@@ -420,7 +420,9 @@ def evaluate_variant(
     return VariantResult(
         variant=variant,
         target=_highest(expected),
-        reached=_highest(f for f in report["findings"] if _reaches(f, touched)),
+        reached=_highest(
+            f for f in report["findings"] if f.get("category") == "danger" and _reaches(f, touched)
+        ),
         gap=entry.variant_gaps.get(variant.id),
         unreadable=_unreadable(report),
     )

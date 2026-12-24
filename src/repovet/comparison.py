@@ -237,7 +237,7 @@ def _gaps(items: Sequence[CoverageItem]) -> tuple[dict[str, set[str]], set[str]]
         }:
             global_gaps.add(item.reason)
             continue
-        blocking_file = item.scope == "file" and item.status in {
+        blocking_file = item.scope in {"file", "files"} and item.status in {
             CoverageStatus.SKIPPED,
             CoverageStatus.PARTIAL,
             CoverageStatus.FAILED,

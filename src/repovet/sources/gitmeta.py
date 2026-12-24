@@ -16,8 +16,8 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from repovet.analysis.structured import parse_git_config
 from repovet.limits import Limits
-from repovet.parsers.gitconfig import loads_gitconfig
 from repovet.sources.gitobjects import GitObjectError, GitObjects, is_hex_id, open_regular
 
 _FILE_ATTRIBUTE_REPARSE_POINT = 0x400
@@ -156,19 +156,11 @@ def remote_urls(root: Path) -> dict[str, str]:
     data = _read_small(os.path.join(git_dir, "config"), _CONFIG_LIMIT)
     if data is None:
         return {}
-    try:
-        config = loads_gitconfig(data.decode("utf-8", "replace"))
-    except (ValueError, RecursionError):
-        return {}
-    remotes = config.get("remote")
     urls: dict[str, str] = {}
-    if isinstance(remotes, dict):
-        for name, section in remotes.items():
-            url = section.get("url") if isinstance(section, dict) else None
-            if isinstance(url, list):
-                url = url[0] if url else None
-            if isinstance(url, str) and url:
-                urls[str(name)] = url
+    for entry in parse_git_config(data.decode("utf-8", "replace"), ".git/config"):
+        # The first url of a remote is the one Git fetches from.
+        if entry.section == "remote" and entry.key == "url" and entry.subsection and entry.value:
+            urls.setdefault(entry.subsection, entry.value)
     return urls
 
 

@@ -17,7 +17,6 @@ import pytest
 import yaml
 
 import reconstructions
-from helpers import builtin_rules
 from reconstructions import (
     Entry,
     Variant,
@@ -27,6 +26,7 @@ from reconstructions import (
     load_entries,
     parse_entry,
 )
+from repovet.catalog import default_catalog
 
 ENTRIES = load_entries()
 VARIANTS = [(entry, variant) for entry in ENTRIES for variant in entry.variants]
@@ -47,7 +47,7 @@ def test_there_are_reconstructions() -> None:
 
 
 def test_rules_exist_and_are_active() -> None:
-    rules = builtin_rules()
+    rules = default_catalog()
     active = {rule.id for rule in rules.active()}
     for entry in ENTRIES:
         named = [e.rule for e in entry.must_fire + entry.known_gaps] + list(entry.must_not_fire)
@@ -220,8 +220,13 @@ def _variant_entry(gap: bool = False) -> Entry:
     return parse_entry(_valid(variants=[variant], known_gaps=gaps), "c.yaml")
 
 
-def _finding(rule: str, severity: str, path: str) -> dict[str, Any]:
-    return {"rule_id": rule, "severity": severity, "location": {"path": path}}
+def _finding(rule: str, severity: str, path: str, *, category: str = "danger") -> dict[str, Any]:
+    return {
+        "rule_id": rule,
+        "severity": severity,
+        "category": category,
+        "location": {"path": path},
+    }
 
 
 def test_variant_files_replace_remove_and_add() -> None:
@@ -243,6 +248,9 @@ def test_variant_evaluation() -> None:
     # A finding in a file the variant does not rewrite does not count.
     elsewhere = {"findings": [_finding("RC-AUTO-001", "critical", "other.json")]}
     assert evaluate_variant(entry, variant, canonical, elsewhere).reached is None
+    # Non-danger metadata/trust findings never count toward reached.
+    non_danger = {"findings": [_finding("RC-TRUST-001", "critical", "x.sh", category="trust")]}
+    assert evaluate_variant(entry, variant, canonical, non_danger).reached is None
     reached = {"findings": [_finding("RC-AUTO-099", "critical", "x.sh")]}
     assert evaluate_variant(entry, variant, canonical, reached).ok
     gap_entry = _variant_entry(gap=True)

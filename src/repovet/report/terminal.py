@@ -1,11 +1,14 @@
 """Human-readable terminal report.
 
-Compact by default: a summary box with what not to do yet, the counts per severity and
-the findings to look at first; findings of the same rule grouped (one explanation, at
-most five places and "+N more"); info findings as one line per rule; Why/Do only for
-critical and high findings. ``details=True`` explains every finding and lists every
-place. A chain finding shows its path; the findings on the path are marked as part of
-the chain and not counted again.
+Compact by default: a verdict banner (BLOCK / REVIEW / NO FINDINGS) with one line per
+scenario (install, build, editor, ci, agent, git), a summary box with what not to do
+yet, the counts per severity and the findings to look at first; findings of the same
+rule grouped (one explanation, at most five places and "+N more"); info findings as one
+line per rule; Why/Do only for critical and high findings. ``details=True`` explains
+every finding and lists every place. A chain finding shows its path as a tree
+(entry -> helper -> sink); the findings on the path are marked as part of the chain and
+not counted again. The surface inventory lists what would run, and an AI second opinion
+(``--ai-triage``) is shown in its own section, labeled as advisory.
 """
 
 import codecs
@@ -13,15 +16,32 @@ import sys
 import textwrap
 from collections.abc import Mapping, Sequence
 
-from repovet.models import CATEGORIES, CoverageItem, Finding, Location, ScanResult, Severity
+from repovet.models import (
+    CATEGORIES,
+    CoverageItem,
+    Finding,
+    Location,
+    ScanResult,
+    ScenarioStatus,
+    Severity,
+    SurfaceItem,
+    Verdict,
+)
 from repovet.report.common import (
+    SCENARIO_LABELS,
+    STATUS_LABELS,
+    TRIAGE_LABELS,
+    TRIAGE_NOTE,
     Group,
     action_line,
     disclaimer,
     group_findings,
+    inventory_key,
     no_findings,
     severity_counts,
+    step_role,
     top_groups,
+    triage_target,
     visible_findings,
 )
 from repovet.report.sanitize import ELLIPSIS, sanitize, sanitize_path
@@ -53,6 +73,13 @@ _STYLES = {
 }
 _BOLD = "\x1b[1m"
 _DIM = "\x1b[2m"
+_VERDICT_STYLES = {
+    ScenarioStatus.BLOCK: "\x1b[1;91m",
+    ScenarioStatus.REVIEW: "\x1b[1;93m",
+    ScenarioStatus.NO_FINDINGS: "\x1b[1;92m",
+}
+# Surfaces listed before "+N more" (all of them with details or verbose).
+SURFACES = 12
 
 UNTRUSTED_NOTE = "Lines starting with '>' are untrusted content quoted from the repository."
 DETAILS_NOTE = "Why/Do for medium, low and info findings, all places and info details: --details"
@@ -87,6 +114,16 @@ def _step(step: Location) -> str:
     return f"{path}:{step.line}" if step.line else path
 
 
+def _chain_tree(chain_id: str, steps: Sequence[Location]) -> list[str]:
+    """The chain as a tree: entry point, helpers, then the dangerous code (sink)."""
+    lines = [f"{INDENT}Path {sanitize(chain_id, None)}"]
+    for position, step in enumerate(steps, 1):
+        arrow = "   " if position == 1 else "-> "
+        role = step_role(position, len(steps))
+        lines.append(f"{INDENT}     {arrow}{role:<7}{_step(step)}")
+    return lines
+
+
 def _wrap(label: str, text: str) -> list[str]:
     return textwrap.wrap(
         sanitize(text, None),
@@ -119,15 +156,7 @@ def _group(group: Group, style: _Style, details: bool) -> list[str]:
         break_on_hyphens=False,
     )
     if first.chain is not None:
-        path = " -> ".join(_step(step) for step in first.chain.steps)
-        lines += textwrap.wrap(
-            f"{first.chain.id}: {path}",
-            WIDTH,
-            initial_indent=f"{INDENT}Path ",
-            subsequent_indent=f"{INDENT}     ",
-            break_on_hyphens=False,
-            break_long_words=False,
-        )
+        lines += _chain_tree(first.chain.id, first.chain.steps)
     if single:
         if first.evidence:
             lines.append(style(_DIM, f"{INDENT}> {sanitize(first.evidence)}"))
@@ -156,7 +185,7 @@ def _info_line(group: Group, style: _Style) -> str:
 
 def render_finding(finding: Finding, *, color: bool = False) -> str:
     """One finding with everything: place, message, quoted evidence, Why, Do and
-    references (the interactive mode's detail view)."""
+    references."""
     style = _Style(color)
     lines = _group(Group([finding]), style, details=True)
     lines += [f"{INDENT}See  {sanitize(ref, None)}" for ref in finding.references]
@@ -264,9 +293,76 @@ def render_summary(
     sep = SEPARATOR if unicode else ASCII_SEPARATOR
     visible = visible_findings(result, min_severity)
     lines = [_header(result, sep)]
+    if result.verdict is not None:
+        lines += _verdict(result.verdict, style, unicode)
     lines += _box(_summary_rows(visible, group_findings(visible), style, sep), "SUMMARY", unicode)
     text = "\n".join(lines) + "\n"
     return text if unicode else text.replace(ELLIPSIS, ASCII_ELLIPSIS)
+
+
+def _verdict(verdict: Verdict, style: _Style, unicode: bool) -> list[str]:
+    """The verdict banner: overall status and headline, then one row per scenario."""
+    label = STATUS_LABELS[verdict.overall]
+    rows: list[tuple[str, str]] = []
+    for line in textwrap.wrap(
+        f"{label}: {sanitize(verdict.headline, None)}", WIDTH - 4, break_on_hyphens=False
+    ):
+        rows.append((line, style(_VERDICT_STYLES[verdict.overall], line)))
+    rows.append(("", ""))
+    for item in verdict.scenarios:
+        status = STATUS_LABELS[item.status]
+        counts = f"{item.findings} finding(s), {item.surfaces} surface(s)"
+        lead = f"{SCENARIO_LABELS.get(item.scenario, item.scenario.upper()):<8} "
+        plain = f"{lead}{status:<12} {counts}"
+        styled = f"{lead}{style(_VERDICT_STYLES[item.status], f'{status:<12}')} {counts}"
+        if item.status != ScenarioStatus.NO_FINDINGS and item.reason:
+            reason = _clip(f"  {sanitize(item.reason, None)}", WIDTH - 4 - len(plain))
+            if len(reason) > 4:
+                plain, styled = plain + reason, styled + style(_DIM, reason)
+        rows.append((plain, styled))
+    if verdict.coverage_incomplete:
+        rows.append(("", ""))
+        note = "Coverage incomplete: read NOT CHECKED below."
+        rows.append((note, style(_BOLD, note)))
+    return _box(rows, "VERDICT", unicode)
+
+
+def _surface(item: SurfaceItem) -> str:
+    scenario = SCENARIO_LABELS.get(item.scenario, item.scenario.upper())
+    rule = f" ({item.rule_id})" if item.rule_id else ""
+    text = (
+        f"{sanitize(item.surface, None)}: {sanitize_path(item.path)} - "
+        f"{sanitize(item.summary, None)}{rule}"
+    )
+    return f"  {scenario:<8} {_clip(text, WIDTH - 11)}"
+
+
+def _inventory(items: Sequence[SurfaceItem], style: _Style, everything: bool) -> list[str]:
+    if not items:
+        return []
+    ordered = sorted(items, key=inventory_key)
+    shown = ordered if everything else ordered[:SURFACES]
+    lines = [style(_BOLD, f"{'SURFACE INVENTORY':<40} ") + style(_DIM, PROFILE_NOTE)]
+    lines += [_surface(item) for item in shown]
+    if len(ordered) > len(shown):
+        lines.append(f"  +{len(ordered) - len(shown)} more (--details)")
+    lines.append("")
+    return lines
+
+
+def _triage(result: ScanResult, style: _Style) -> list[str]:
+    if not result.triage:
+        return []
+    lines = [style(_BOLD, "AI SECOND OPINION (ADVISORY)")]
+    lines += textwrap.wrap(TRIAGE_NOTE, WIDTH, initial_indent="  ", subsequent_indent="  ")
+    for opinion in result.triage:
+        target = triage_target(result, opinion)
+        where = _location(target) if target is not None else "(finding not shown)"
+        label = TRIAGE_LABELS.get(opinion.opinion, opinion.opinion)
+        lines.append(f"  {opinion.rule_id:<13} {_clip(where, WIDTH - 16)}")
+        lines += _wrap("AI", f"{label}: {opinion.reason}")
+    lines.append("")
+    return lines
 
 
 def _header(result: ScanResult, sep: str) -> str:
@@ -302,6 +398,9 @@ def render(
     if any(f.evidence for f in visible):
         lines.append(style(_DIM, UNTRUSTED_NOTE))
     lines.append("")
+    if result.verdict is not None:
+        lines += _verdict(result.verdict, style, unicode)
+        lines.append("")
     lines += _box(_summary_rows(visible, groups, style, sep), "SUMMARY", unicode)
     lines.append("")
 
@@ -334,6 +433,8 @@ def render(
         )
         lines.append("")
 
+    lines += _triage(result, style)
+    lines += _inventory(result.inventory, style, details or verbose)
     for category in CATEGORIES:
         if result.summaries.get(category):
             lines += _profile(category, result.summaries[category], style)

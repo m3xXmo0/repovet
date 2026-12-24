@@ -10,14 +10,13 @@ from typing import Any, NoReturn
 
 import pytest
 
-from repovet.github import target as github_target
-from repovet.github.client import TOKEN_VARIABLES, Request, Response, TransportError
-
 _monkeypatch = pytest.MonkeyPatch()
 _REAL_SOCKET = socket.socket
 _REAL_GETADDRINFO = socket.getaddrinfo
 _REAL_CREATE_CONNECTION = socket.create_connection
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1"})
+# Credentials of --online (GitHub API) and --ai-triage must not leak into tests.
+TOKEN_VARIABLES = ("GITHUB_TOKEN", "GH_TOKEN", "REPOVET_AI_API_KEY")
 
 
 class NetworkBlockedError(RuntimeError):
@@ -74,17 +73,11 @@ def pytest_unconfigure(config: pytest.Config) -> None:
     _monkeypatch.undo()
 
 
-class _NoApiTransport:
-    """Default GitHub API transport in tests: every request fails like a network error.
-    Tests that need API answers install recorded responses (``github_fixtures``)."""
-
-    def __call__(self, request: Request, max_bytes: int) -> Response:
-        raise TransportError("network access is blocked in tests")
-
-
 @pytest.fixture(autouse=True)
-def _no_github_api(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(github_target, "DEFAULT_TRANSPORT", _NoApiTransport)
+def _no_api_tokens(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The socket lock already makes every GitHub API or AI request fail like a network
+    error; tests that need answers inject a fetcher or transport. No real token may be
+    read from the developer's shell."""
     for name in TOKEN_VARIABLES:
         monkeypatch.delenv(name, raising=False)
 

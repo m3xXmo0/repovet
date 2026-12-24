@@ -1,8 +1,11 @@
-"""Scan orchestration shared by the command line and the interactive mode.
+"""Scan orchestration for the command line.
 
 Options in, ``ScanResult`` out; rendering, questions and exit codes stay with the
 callers. A URL scan is a context manager so that ``repovet clone`` can write the
 working tree from the very objects that were checked.
+
+The analysis is offline by default. GitHub metadata (``online=True``) and the AI second
+opinion (``ai_triage``) are strictly opt-in, and ``offline=True`` forbids both.
 """
 
 import os
@@ -14,13 +17,19 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from repovet import __version__
-from repovet.analyzers import run_all
-from repovet.engine.context import ScanContext
-from repovet.engine.loader import RuleSet, load_rules
-from repovet.github import target as github_target
+from repovet.catalog import RuleCatalog, default_catalog
+from repovet.engine import run_v2_scan
 from repovet.identity import enrich_findings
 from repovet.limits import DEFAULT_LIMITS, Limits
-from repovet.models import AREAS, CoverageCollector, ScanResult, Severity, counted
+from repovet.models import (
+    CoverageCollector,
+    CoverageStatus,
+    ScanResult,
+    Severity,
+    TriageOpinion,
+    counted,
+)
+from repovet.rules_custom import CustomRule, load_custom_rules
 from repovet.sources import gitmeta, remote
 from repovet.sources.gittree import GitTree
 from repovet.sources.local import LocalTree
@@ -36,6 +45,7 @@ class UsageError(Exception):
 @dataclass
 class ScanOptions:
     target: str
+    online: bool = False
     offline: bool = False
     ref: str | None = None
     keep_clone: bool = False
@@ -46,35 +56,78 @@ class ScanOptions:
     max_file_size: int = DEFAULT_LIMITS.max_file_size
     include_env_dirs: bool = False
     environ: dict[str, str] = field(default_factory=lambda: dict(os.environ))
+    ai_triage: str | None = None
+    ai_triage_model: str = "llama3.2"
+    ai_triage_allow_remote: bool = False
+    ai_triage_api_key: str | None = None
+
+    @property
+    def wants_online(self) -> bool:
+        return self.online and not self.offline
+
+    @property
+    def wants_triage(self) -> bool:
+        return bool(self.ai_triage) and not self.offline
 
 
 @dataclass
 class Scanned:
     result: ScanResult
-    rules: RuleSet
+    rules: RuleCatalog
     # The checked folder of a local scan (reports must not be written into it).
     root: Path | None = None
+
+
+@dataclass(frozen=True)
+class Prepared:
+    """Everything a scan needs that does not depend on the target."""
+
+    catalog: RuleCatalog
+    custom: tuple[CustomRule, ...]
+    ignored: frozenset[str]
+    limits: Limits
+
+    @property
+    def active(self) -> RuleCatalog:
+        """The rules that actually run (without --ignore-rule)."""
+        return self.catalog.without(self.ignored)
 
 
 def is_url(target: str) -> bool:
     return remote.looks_like_url(target)
 
 
-def load_rule_dirs(rule_dirs: Sequence[str]) -> RuleSet:
+def load_rule_dirs(rule_dirs: Sequence[str]) -> tuple[RuleCatalog, list[CustomRule]]:
+    """The built-in catalog extended with the custom rules in ``rule_dirs``.
+    Raises ``UsageError`` for a missing folder and ``CustomRuleError`` for bad rules."""
     dirs = [Path(d) for d in rule_dirs]
     for directory in dirs:
         if not directory.is_dir():
             raise UsageError(f"rules folder not found: {directory}")
-    return load_rules(dirs)
+    custom = load_custom_rules(dirs) if dirs else []
+    catalog = default_catalog().with_extra([rule.rule_def for rule in custom])
+    return catalog, custom
 
 
-def _prepare(options: ScanOptions) -> tuple[RuleSet, Limits]:
-    rules = load_rule_dirs(options.rules)
-    unknown = [rule_id for rule_id in options.ignore_rules if rules.get(rule_id) is None]
+def prepare(options: ScanOptions) -> Prepared:
+    catalog, custom = load_rule_dirs(options.rules)
+    unknown = [rule_id for rule_id in options.ignore_rules if not catalog.known(rule_id)]
     if unknown:
         raise UsageError(f"unknown rule id(s) for --ignore-rule: {', '.join(unknown)}")
+    if options.wants_triage:
+        # Endpoint errors before anything is cloned or read. Imported here so that
+        # repovet.ai is never loaded without --ai-triage.
+        from repovet.ai.transport import (  # noqa: PLC0415 - opt-in only
+            TriageConfigError,
+            validate_endpoint,
+        )
+
+        try:
+            validate_endpoint(options.ai_triage or "", allow_remote=options.ai_triage_allow_remote)
+        except TriageConfigError as exc:
+            raise UsageError(f"--ai-triage: {exc}") from None
     limits = Limits(max_file_size=options.max_file_size, skip_env_dirs=not options.include_env_dirs)
-    return rules.without(options.ignore_rules), limits
+    return Prepared(catalog, tuple(custom), frozenset(options.ignore_rules), limits)
 
 
 def local_root(target: str) -> Path:
@@ -100,29 +153,23 @@ def scan_local(options: ScanOptions) -> Scanned:
     if options.ref is not None or options.keep_clone:
         raise UsageError("--ref and --keep-clone only apply to URL targets")
     root = local_root(options.target).resolve()
-    rules, limits = _prepare(options)
+    prep = prepare(options)
     started, t0 = datetime.now(UTC), time.monotonic()
     coverage = CoverageCollector()
-    tree = LocalTree(root, limits, coverage)
-    git = gitmeta.open_local(root)
-    source = git if isinstance(git, gitmeta.GitSource) else None
-    trust = _local_trust(options, root, source)
-    try:
-        scanned = _analyze(
-            tree,
-            "local folder",
-            rules,
-            limits,
-            coverage,
-            started,
-            t0,
-            git=source,
-            git_note=git if isinstance(git, str) else None,
-            trust=trust,
-        )
-    finally:
-        if source is not None:
-            source.objects.close()
+    tree = LocalTree(root, prep.limits, coverage)
+    online_repo = _local_repo(options, root, coverage)
+    local_head = _local_head(root) if online_repo is not None else None
+    scanned = analyze(
+        tree,
+        "local folder",
+        prep,
+        coverage,
+        started,
+        t0,
+        options=options,
+        online_repo=online_repo,
+        local_head=local_head,
+    )
     scanned.root = root
     return scanned
 
@@ -131,7 +178,7 @@ def scan_local(options: ScanOptions) -> Scanned:
 def scan_remote(options: ScanOptions, note: Note) -> Iterator[tuple[Scanned, remote.Clone]]:
     """Fetch and scan a GitHub repository; the clone stays open inside the block."""
     repo, ref = github_repo(options)
-    rules, limits = _prepare(options)
+    prep = prepare(options)
     started, t0 = datetime.now(UTC), time.monotonic()
 
     def cleanup(path: Path, error: str | None) -> None:
@@ -149,7 +196,7 @@ def scan_remote(options: ScanOptions, note: Note) -> Iterator[tuple[Scanned, rem
         on_cleanup=cleanup,
     ) as cloned:
         coverage = CoverageCollector()
-        tree = GitTree(cloned.objects, cloned.commit, limits, coverage, cloned.label)
+        tree = GitTree(cloned.objects, cloned.commit, prep.limits, coverage, cloned.label)
         commit = cloned.commit.decode("ascii")
         source: dict[str, object] = {
             "type": "github",
@@ -157,18 +204,18 @@ def scan_remote(options: ScanOptions, note: Note) -> Iterator[tuple[Scanned, rem
             "ref": cloned.ref,
             "commit": commit,
         }
-        scanned = _analyze(
+        scanned = analyze(
             tree,
             "GitHub repository",
-            rules,
-            limits,
+            prep,
             coverage,
             started,
             t0,
             facts={"source": source},
             root_uri=f"{repo.url}/blob/{commit}/",
-            git=gitmeta.GitSource(cloned.objects, cloned.commit, "clone"),
-            trust=github_target.setup(repo, offline=options.offline, environ=options.environ),
+            options=options,
+            online_repo=repo if options.wants_online else None,
+            local_head=commit,
         )
         yield scanned, cloned
 
@@ -181,74 +228,100 @@ def scan(options: ScanOptions, note: Note) -> Scanned:
     return scan_local(options)
 
 
-def _local_trust(
-    options: ScanOptions, root: Path, source: gitmeta.GitSource | None
-) -> github_target.TrustTarget:
-    """A local folder names its GitHub repository only through a remote in
+def _local_repo(
+    options: ScanOptions, root: Path, coverage: CoverageCollector
+) -> remote.GitHubRepo | None:
+    """With --online: the GitHub repository a local folder names through a remote in
     .git/config. That is a claim; the trust area checks whether HEAD exists there."""
-    environ = options.environ
+    if not options.wants_online:
+        return None
     urls = gitmeta.remote_urls(root)
     name = "origin" if "origin" in urls else (next(iter(urls)) if len(urls) == 1 else None)
     if name is None:
         missing = "no remote 'origin'" if urls else "no Git remote"
-        note = f"no GitHub repository is known for this folder ({missing} in .git/config)"
-        return github_target.setup(None, offline=options.offline, environ=environ, note=note)
+        reason = f"No GitHub repository is known for this folder ({missing} in .git/config)"
+        coverage.add("trust", CoverageStatus.SKIPPED, reason)
+        return None
     repo = remote.github_repo_from_remote(urls[name])
     if repo is None:
-        note = f"the remote '{name}' in .git/config is not a GitHub repository"
-        return github_target.setup(None, offline=options.offline, environ=environ, note=note)
-    return github_target.setup(
-        repo,
-        offline=options.offline,
-        environ=environ,
-        claimed_by=f"remote '{name}' in .git/config",
-        local_head=source.head.decode("ascii") if source is not None else None,
+        reason = f"The remote '{name}' in .git/config is not a GitHub repository"
+        coverage.add("trust", CoverageStatus.SKIPPED, reason)
+    return repo
+
+
+def _local_head(root: Path) -> str | None:
+    git = gitmeta.open_local(root)
+    if not isinstance(git, gitmeta.GitSource):
+        return None
+    try:
+        return git.head.decode("ascii")
+    finally:
+        git.objects.close()
+
+
+def _triage(options: ScanOptions | None, result: ScanResult) -> list[TriageOpinion]:
+    if options is None or not options.wants_triage or not counted(result.findings):
+        return []
+    from repovet.ai.triage import triage_findings  # noqa: PLC0415 - only with --ai-triage
+
+    return triage_findings(
+        result.findings,
+        options.ai_triage or "",
+        model=options.ai_triage_model,
+        allow_remote=options.ai_triage_allow_remote,
+        api_key=options.ai_triage_api_key,
     )
 
 
-def _analyze(
+def analyze(
     tree: FileTree,
     mode: str,
-    rules: RuleSet,
-    limits: Limits,
+    prep: Prepared,
     coverage: CoverageCollector,
     started: datetime,
     t0: float,
     *,
     facts: dict[str, object] | None = None,
     root_uri: str | None = None,
-    git: gitmeta.GitSource | None = None,
-    git_note: str | None = None,
-    trust: github_target.TrustTarget | None = None,
+    options: ScanOptions | None = None,
+    online_repo: remote.GitHubRepo | None = None,
+    local_head: str | None = None,
 ) -> Scanned:
-    ctx = ScanContext(tree, rules, limits, coverage, git=git, git_note=git_note, trust=trust)
-    results = run_all(ctx)
-    findings = enrich_findings([f for r in results for f in r.findings], tree, limits)
+    online = online_repo is not None and options is not None and options.wants_online
+    findings, inventory, verdict, scan_facts, coverage = run_v2_scan(
+        tree,
+        prep.catalog,
+        custom_rules=prep.custom,
+        ignored_ids=prep.ignored,
+        limits=prep.limits,
+        coverage=coverage,
+        online_repo=online_repo if online else None,
+        online_local_head=local_head,
+        environ=options.environ if options is not None else {},
+    )
     all_facts: dict[str, object] = dict(facts or {})
-    summaries: dict[str, list[tuple[str, str]]] = {}
-    for area_result in results:
-        all_facts.update(area_result.facts)
-        if area_result.summary:
-            category = AREAS[area_result.area].category
-            summaries.setdefault(category, []).extend(area_result.summary)
+    all_facts.update(scan_facts)
     result = ScanResult(
         target=tree.label,
         mode=mode,
-        online=trust is not None and trust.client is not None and trust.client.sent > 0,
+        online=online,
         tool_version=__version__,
-        rules_loaded=len(rules.active()),
+        rules_loaded=len(prep.active.active()),
         files_scanned=len(tree.files()),
         started=started,
-        duration_s=time.monotonic() - t0,
-        findings=findings,
+        duration_s=0.0,
+        findings=enrich_findings(findings, tree, prep.limits),
         coverage=coverage.items(),
         facts=all_facts,
         root_uri=root_uri,
-        summaries=summaries,
-        ruleset_digest=rules.digest,
+        ruleset_digest=prep.active.digest,
         snapshot=dict(tree.snapshot) if isinstance(tree, GitTree) else None,
+        inventory=inventory,
+        verdict=verdict,
     )
-    return Scanned(result, rules)
+    result.triage = _triage(options, result)
+    result.duration_s = time.monotonic() - t0
+    return Scanned(result, prep.active)
 
 
 def fails(result: ScanResult, fail_on: Severity) -> bool:

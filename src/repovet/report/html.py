@@ -2,8 +2,10 @@
 
 No JavaScript and no external resources: the Content-Security-Policy allows nothing but
 the inline style sheet. Findings are grouped like in the text report and collapse with
-``<details>`` (only critical and high groups start open). A chain finding shows its
-path; the findings on the path are marked as part of the chain and not counted again.
+``<details>`` (only critical and high groups start open). The verdict badge and the
+scenario matrix come first; a chain finding lists its steps (entry -> helper -> sink);
+the findings on the path are marked as part of the chain and not counted again. The
+surface inventory and the advisory AI notes (``--ai-triage``) follow the findings.
 Every string from the repository is sanitized first and then HTML-escaped, so neither
 markup nor invisible characters get through.
 """
@@ -11,15 +13,31 @@ markup nor invisible characters get through.
 import html
 from collections.abc import Sequence
 
-from repovet.models import CATEGORIES, CoverageItem, Finding, ScanResult, Severity
+from repovet.models import (
+    CATEGORIES,
+    CoverageItem,
+    Finding,
+    ScanResult,
+    ScenarioStatus,
+    Severity,
+    SurfaceItem,
+    Verdict,
+)
 from repovet.report.common import (
+    SCENARIO_LABELS,
+    STATUS_LABELS,
+    TRIAGE_LABELS,
+    TRIAGE_NOTE,
     Group,
     action_line,
     disclaimer,
     group_findings,
+    inventory_key,
     no_findings,
     severity_counts,
+    step_role,
     top_groups,
+    triage_target,
     visible_findings,
 )
 from repovet.report.sanitize import sanitize, sanitize_path
@@ -34,13 +52,13 @@ STYLE = """
   color-scheme: light dark;
   --bg: #ffffff; --fg: #1f2328; --muted: #59636e; --line: #d1d9e0; --panel: #f6f8fa;
   --code: #eff2f5; --critical: #a40e26; --high: #cf222e; --medium: #9a6700;
-  --low: #0969da; --info: #59636e; --badge-fg: #ffffff;
+  --low: #0969da; --info: #59636e; --badge-fg: #ffffff; --ok: #1a7f37;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #0d1117; --fg: #e6edf3; --muted: #9198a1; --line: #3d444d; --panel: #151b23;
     --code: #1f2630; --critical: #ff7b72; --high: #f85149; --medium: #d29922;
-    --low: #58a6ff; --info: #9198a1; --badge-fg: #0d1117;
+    --low: #58a6ff; --info: #9198a1; --badge-fg: #0d1117; --ok: #3fb950;
   }
 }
 * { box-sizing: border-box; }
@@ -94,6 +112,20 @@ th, td { text-align: left; vertical-align: top; padding: 4px 8px;
   border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 th { width: 130px; color: var(--muted); font-weight: 600; }
 .action { font-weight: 600; margin: 0 0 8px; }
+.verdict { border: 1px solid var(--line); border-left-width: 6px; border-radius: 8px;
+  padding: 12px 16px; margin-top: 16px; background: var(--panel); }
+.verdict.block { border-left-color: var(--critical); }
+.verdict.review { border-left-color: var(--medium); }
+.verdict.no_findings { border-left-color: var(--ok); }
+.verdict .headline { font-size: 17px; font-weight: 700; margin: 0 0 8px; }
+.status { display: inline-block; font-size: 12px; font-weight: 700; border-radius: 12px;
+  padding: 1px 8px; color: var(--badge-fg); background: var(--ok); }
+.status.block { background: var(--critical); }
+.status.review { background: var(--medium); }
+table.matrix th { width: 90px; }
+table.matrix td.n { width: 90px; color: var(--muted); }
+ol.chain { margin: 4px 0; padding-left: 22px; }
+.triage { border: 1px dashed var(--line); border-radius: 8px; padding: 8px 16px; }
 .notice { margin-top: 32px; padding: 12px 16px; border-radius: 8px;
   border: 1px solid var(--line); background: var(--panel); }
 """
@@ -142,12 +174,14 @@ def _group(group: Group, anchor: str) -> list[str]:
         f"<dt>Confidence</dt><dd>{first.confidence.label}</dd>",
     ]
     if first.chain is not None:
-        steps = " &rarr; ".join(
+        total = len(first.chain.steps)
+        steps = "".join(
+            f"<li>{'&rarr; ' if n > 1 else ''}<strong>{step_role(n, total)}</strong> "
             f"<code>{html.escape(sanitize_path(step.path), quote=True)}"
-            f"{f':{step.line}' if step.line else ''}</code>"
-            for step in first.chain.steps
+            f"{f':{step.line}' if step.line else ''}</code></li>"
+            for n, step in enumerate(first.chain.steps, 1)
         )
-        out.append(f"<dt>Path</dt><dd>{_text(first.chain.id)}: {steps}</dd>")
+        out.append(f'<dt>Path</dt><dd>{_text(first.chain.id)}<ol class="chain">{steps}</ol></dd>')
     out += [
         "</dl>",
         '<ul class="places">',
@@ -196,6 +230,71 @@ def _summary(
     return out
 
 
+def _status(status: ScenarioStatus) -> str:
+    return f'<span class="status {status.value}">{STATUS_LABELS[status]}</span>'
+
+
+def _verdict(verdict: Verdict) -> list[str]:
+    out = [
+        f'<section class="verdict {verdict.overall.value}" aria-label="Verdict">',
+        f'<p class="headline">{_status(verdict.overall)} {_text(verdict.headline)}</p>',
+        '<table class="matrix">',
+    ]
+    for item in verdict.scenarios:
+        label = SCENARIO_LABELS.get(item.scenario, item.scenario.upper())
+        reason = _text(item.reason) if item.status != ScenarioStatus.NO_FINDINGS else ""
+        out.append(
+            f"<tr><th>{_text(label)}</th><td>{_status(item.status)}</td>"
+            f'<td class="n">{item.findings} finding(s)</td>'
+            f'<td class="n">{item.surfaces} surface(s)</td><td>{reason}</td></tr>'
+        )
+    out.append("</table>")
+    if verdict.coverage_incomplete:
+        out.append('<p class="muted">Coverage incomplete: read <em>Not checked</em>.</p>')
+    out.append("</section>")
+    return out
+
+
+def _inventory(items: list[SurfaceItem]) -> list[str]:
+    if not items:
+        return []
+    out = [
+        f'<h2>Surface inventory <span class="muted">facts, not findings ({len(items)})</span></h2>',
+        "<details><summary>What would run on install, build, open, CI, agent or Git</summary>",
+        '<div class="body"><table>',
+    ]
+    for item in sorted(items, key=inventory_key):
+        label = SCENARIO_LABELS.get(item.scenario, item.scenario.upper())
+        rule = f" <code>{_text(item.rule_id)}</code>" if item.rule_id else ""
+        out.append(
+            f"<tr><th>{_text(label)}</th><td>{_text(item.surface)}</td>"
+            f"<td><code>{html.escape(sanitize_path(item.path), quote=True)}</code></td>"
+            f"<td>{_text(item.summary)}{rule}</td></tr>"
+        )
+    out.append("</table></div></details>")
+    return out
+
+
+def _triage(result: ScanResult) -> list[str]:
+    if not result.triage:
+        return []
+    out = [
+        '<h2>AI second opinion <span class="muted">advisory</span></h2>',
+        '<section class="triage">',
+        f'<p class="muted">{_text(TRIAGE_NOTE)}</p><ul>',
+    ]
+    for opinion in result.triage:
+        target = triage_target(result, opinion)
+        where = _place(target) if target is not None else "(finding not shown)"
+        label = TRIAGE_LABELS.get(opinion.opinion, opinion.opinion)
+        out.append(
+            f"<li><code>{_text(opinion.rule_id)}</code> {where}: "
+            f"<strong>{_text(label)}</strong> &mdash; {_text(opinion.reason)}</li>"
+        )
+    out.append("</ul></section>")
+    return out
+
+
 def _coverage(item: CoverageItem) -> str:
     text = _text(item.reason)
     if item.sample:
@@ -235,6 +334,8 @@ def render(result: ScanResult, *, min_severity: Severity = Severity.INFO) -> str
         '<p class="note">Text in <code>code</code> and quoted blocks comes from the checked '
         "repository: it is untrusted and shown escaped.</p>",
     ]
+    if result.verdict is not None:
+        out += _verdict(result.verdict)
     out += _summary(visible, groups, anchors)
     if not visible:
         out.append(f"<p>{_text(no_findings(result.rules_loaded))}</p>")
@@ -252,6 +353,8 @@ def render(result: ScanResult, *, min_severity: Severity = Severity.INFO) -> str
             f"<p class=\"muted\">{hidden} finding(s) below '{min_severity.label}' not shown "
             "(--min-severity).</p>"
         )
+    out += _triage(result)
+    out += _inventory(result.inventory)
     for category in CATEGORIES:
         lines = result.summaries.get(category)
         if not lines:

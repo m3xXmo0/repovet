@@ -1,9 +1,10 @@
 """SARIF 2.1.0 report for code-scanning tools (GitHub code scanning, VS Code SARIF viewer).
 
-Mapping: rules from the YAML rules, ``level`` from the severity,
+Mapping: rules from the rule catalog, ``level`` from the severity,
 ``properties.security-severity`` for GitHub, coverage gaps as tool execution
-notifications. Paths are relative to ``SRCROOT``. ``primaryLocationLineHash`` combines
-the finding's fingerprint with its file, so GitHub keeps one alert per file.
+notifications, attack chains as ``codeFlows`` (entry point first, sink last). Paths are
+relative to ``SRCROOT``. ``primaryLocationLineHash`` combines the finding's fingerprint
+with its file, so GitHub keeps one alert per file.
 """
 
 import hashlib
@@ -13,9 +14,10 @@ from collections.abc import Sequence
 from datetime import timedelta
 from pathlib import PurePosixPath, PureWindowsPath
 
-from repovet.engine.loader import Rule
+from repovet.catalog import RuleDef
 from repovet.identity import fingerprint
 from repovet.models import (
+    Chain,
     Confidence,
     CoverageItem,
     CoverageStatus,
@@ -24,7 +26,7 @@ from repovet.models import (
     ScanResult,
     Severity,
 )
-from repovet.report.common import disclaimer, no_findings, visible_findings
+from repovet.report.common import disclaimer, no_findings, verdict_data, visible_findings
 from repovet.report.sanitize import sanitize, sanitize_data, sanitize_path, sanitize_uri
 
 SCHEMA_URI = (
@@ -53,7 +55,7 @@ _GAPS = {CoverageStatus.FAILED, CoverageStatus.PARTIAL}
 _WINDOWS_PATH = re.compile(r"[A-Za-z]:[\\/]|\\\\")
 
 
-def _rule(rule: Rule) -> dict[str, object]:
+def _rule(rule: RuleDef) -> dict[str, object]:
     entry: dict[str, object] = {
         "id": rule.id,
         "shortDescription": {"text": sanitize(rule.title, None)},
@@ -128,6 +130,7 @@ def _result(finding: Finding, index: dict[str, int]) -> dict[str, object]:
         result["relatedLocations"] = [
             _related(index, step) for index, step in enumerate(finding.chain.steps, start=1)
         ]
+        result["codeFlows"] = [_code_flow(finding.chain)]
     if finding.in_chain is not None:
         properties["inChain"] = finding.in_chain
     return result
@@ -141,6 +144,37 @@ def _related(index: int, step: Location) -> dict[str, object]:
             "artifactLocation": {"uri": sanitize_uri(step.path), "uriBaseId": ROOT_ID},
             "region": {"startLine": step.line or 1},
         },
+    }
+
+
+def _step_role(position: int, total: int) -> str:
+    if position == 1:
+        return "entry point"
+    return "dangerous code" if position == total else "helper"
+
+
+def _code_flow(chain: Chain) -> dict[str, object]:
+    """SARIF 2.1.0 ``codeFlow`` with one ``threadFlow``: how the auto-run entry point
+    reaches the dangerous code, one location per file on the path."""
+    total = len(chain.steps)
+    locations = [
+        {
+            "location": {
+                "physicalLocation": {
+                    "artifactLocation": {"uri": sanitize_uri(step.path), "uriBaseId": ROOT_ID},
+                    "region": {"startLine": step.line or 1},
+                },
+                "message": {"text": f"Step {position}: {_step_role(position, total)}"},
+            },
+            "nestingLevel": 0,
+            "executionOrder": position,
+            "importance": "essential" if position in (1, total) else "important",
+        }
+        for position, step in enumerate(chain.steps, start=1)
+    ]
+    return {
+        "message": {"text": f"{chain.id}: auto-run entry point to dangerous code"},
+        "threadFlows": [{"id": chain.id, "locations": locations}],
     }
 
 
@@ -171,7 +205,7 @@ def root_uri(target: str) -> str | None:
 
 
 def build(
-    result: ScanResult, rules: Sequence[Rule], min_severity: Severity = Severity.INFO
+    result: ScanResult, rules: Sequence[RuleDef], min_severity: Severity = Severity.INFO
 ) -> dict[str, object]:
     visible = visible_findings(result, min_severity)
     ordered = sorted(rules, key=lambda r: r.id)
@@ -210,6 +244,7 @@ def build(
             "minSeverity": min_severity.label,
             "hiddenBelowMinSeverity": len(result.findings) - len(visible),
             "facts": sanitize_data(result.facts),
+            "verdict": None if result.verdict is None else verdict_data(result.verdict),
             "disclaimer": text,
         },
     }
@@ -220,7 +255,7 @@ def build(
 
 
 def render(
-    result: ScanResult, rules: Sequence[Rule], *, min_severity: Severity = Severity.INFO
+    result: ScanResult, rules: Sequence[RuleDef], *, min_severity: Severity = Severity.INFO
 ) -> str:
     """SARIF text; ASCII only (``ensure_ascii``)."""
     return json.dumps(build(result, rules, min_severity), ensure_ascii=True, indent=2) + "\n"

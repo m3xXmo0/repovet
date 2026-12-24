@@ -79,8 +79,3 @@ variants:
             steps:
               - run: |
                   echo "${{ github.event.comment.body }}" > comment.txt
-known_gaps:
-  - variant: flag-in-variable
-    reason: >
-      RC-AGENT-027 needs the agent name and the flag on the same line; a flag kept in a
-      constant elsewhere in the file is not connected to the call.

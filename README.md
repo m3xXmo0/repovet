@@ -1,110 +1,76 @@
 <div align="center">
 
-# repovet
+# repovet v2
 
-**Vet a Git repository before you run it.**
+**Statically vet any Git repository before you open, install, build, or hand it to an AI agent.**
 
-[![PyPI version](https://img.shields.io/pypi/v/repovet.svg)](https://pypi.org/project/repovet/)
-[![Python versions](https://img.shields.io/pypi/pyversions/repovet.svg)](https://pypi.org/project/repovet/)
-[![CI](https://github.com/m3xXmo0/repovet/actions/workflows/ci.yml/badge.svg)](https://github.com/m3xXmo0/repovet/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/pypi/l/repovet.svg)](https://github.com/m3xXmo0/repovet/blob/main/LICENSE)
+[![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue.svg)](https://www.python.org/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 </div>
 
-repovet reads a GitHub repository or a local folder as plain data and shows what could
-run on your machine or steer your AI agent before you open, install or hand it over – it
-never runs anything from it. To check changes later, `repovet diff` compares two
-revisions and fails only on new or worse findings, so it can run in CI
-([setup](https://github.com/m3xXmo0/repovet/blob/main/docs/usage.md#use-it-in-ci)).
+**repovet v2** reads a local folder or GitHub repository strictly as untrusted data — it **never executes repository code**, **never runs Git hooks or filters**, and is **100% offline by default**.
 
-## Why it matters
+Version 2.0 replaces the legacy 18-check YAML regex DSL with a fast, typed **semantic analysis engine** powered by Python `ast`, lazy MIT `tree-sitter` parsers (`JavaScript`, `TypeScript`, `Bash`, `Rust`), bounded intraprocedural constant folding & deobfuscation, multi-line shell variable/temp-file tracking, recursive in-repo `.git/config` include resolution, and a deep GitHub Actions taint graph.
 
-- **Opening it in an editor** can run code: VS Code tasks on folder open, dev containers, workspace settings.
-- **Installing or building it** can run code: npm `postinstall`, `setup.py`, build hooks, Makefiles, Git hooks.
-- **Letting an AI agent read it** can act on instructions hidden in `CLAUDE.md`, `AGENTS.md` or rule files.
+---
 
-## Quick start
+## What repovet v2 Detects
 
-```
-pipx install repovet          # own environment, Python 3.12+
-pip install repovet           # or into the current environment
-uv tool install repovet       # no Python yet: uv fetches one
-```
+- **Editor & Git Auto-Run:** VS Code `folderOpen` tasks (including helper-script chains), workspace interpreter hijacks, dev containers (`initializeCommand`), JetBrains `.idea/` run configs & watchers, Git hooks, buried bare repos, and `core.fsmonitor` (including recursive `[include]` / `[includeIf]`).
+- **Install & Build Supply-Chain Attacks:** npm/Yarn/pnpm lifecycle scripts, Python `setup.py` / `pyproject.toml` / `.pth`, **CMake** (`file(DOWNLOAD)`, `execute_process`), **Maven `pom.xml`** (`exec-maven-plugin`, insecure repos), **Rust `build.rs`** (Tree-sitter), **Go `//go:generate`**, MSBuild, Gradle, Composer, and Ruby.
+- **GitHub Actions CI Taint Graph:** `pull_request_target` / unguarded `workflow_run` checkouts, expression injection (direct, via `env:`, `steps.*.outputs`, `GITHUB_ENV`, `GITHUB_PATH`, `GITHUB_OUTPUT`), `actions/github-script` injection, untrusted artifact download+exec, local composite actions, unpinned third-party actions, and `toJSON(secrets)` exfiltration — with strict `if:` guard evaluation.
+- **Obfuscation & Variable-Split Evasion:** Resolves concatenated/joined/reversed hosts (`["webhook","site"].join(".")`), flags stored in variables (`spawnSync("claude", [SKIP, ...])`), temp-file variables (`DROP=/tmp/.x; curl -o "$DROP"; chmod +x "$DROP"; "$DROP"`), split Base64/Hex/CharCode payloads, `crypto` decrypt-and-exec, Trojan Source Bidi controls, GlassWorm variation selectors, and disguised binaries.
+- **AI Agent & MCP Hijacks:** Structural checks for `.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`, `.claude/settings*.json` (hooks, `Bash(*)`, `ANTHROPIC_BASE_URL`), Copilot `autoApprove`, plus multi-sentence EN/DE prompt-injection and hidden HTML comment detection in `CLAUDE.md` / `AGENTS.md` / `.cursorrules`.
+- **Multi-Ecosystem Dependencies:** PyPI (`requirements*.txt` with `-r`, `pyproject.toml` incl. `[tool.uv]`), npm, Cargo, Go (`go.mod` `replace`), Maven, Composer, Ruby, and NuGet — plus length/prefix-indexed typosquatting against compressed top-package lists.
 
-Then check a repository (or run `repovet` alone for a menu):
+---
 
-```
-repovet scan https://github.com/m3xXmo0/repovet-demo
-```
+## Quick Start
 
-Real output (excerpt) for the demo repository, which is harmless but built on purpose
-to trigger findings, so the high findings are expected:
+```bash
+# Install with uv / pipx / pip (Python 3.12+)
+uv pip install -e .
 
-```
-repovet 0.5.1 | GitHub repository https://github.com/m3xXmo0/repovet-demo @ main (088b45582bfa) | offline | 16 files | 141 rules
+# Scan a local folder (100% offline by default, zero sockets opened)
+repovet scan /path/to/repo
 
-+- SUMMARY -------------------------------------------------------------------+
-| Do not install its dependencies or run its install scripts; do not let an   |
-| AI coding agent work in it until you have read the findings below.          |
-|                                                                             |
-| 0 critical | 9 high | 5 medium | 1 low | 2 info                             |
-|                                                                             |
-| Look at these first                                                         |
-| 1. HIGH      RC-AGENT-002  AGENTS.md:8                                      |
-|    Hidden Unicode tag characters in an AI agent file                        |
-| 2. HIGH      RC-BIN-002    assets/logo.png                                  |
-|    Executable disguised as a document, image or text file                   |
-| 3. HIGH      RC-AUTO-016   pyhelper/quicknote.pth:1                         |
-|    .pth file with code                                                      |
-+-----------------------------------------------------------------------------+
+# Scan a GitHub repository without running hooks, filters, LFS or submodules
+repovet scan https://github.com/owner/repo
+
+# Inspect first, then safely clone from the exact verified Git objects
+repovet clone https://github.com/owner/repo
+
+# Compare two local Git revisions in CI (fails only on new or worsened findings)
+repovet diff . --base main --head HEAD --format sarif -o diff.sarif
+
+# Opt-in GitHub repository trust metadata (never runs by default)
+repovet scan https://github.com/owner/repo --online
+
+# Opt-in AI second opinion (localhost Ollama by default; advisory only, never alters exit code)
+repovet scan . --ai-triage http://127.0.0.1:11434/v1/chat/completions --ai-triage-model llama3.2
+
+# Load custom organization signatures (Mini-YAML)
+repovet scan . --rules ./my-rules
 ```
 
-[![repovet scanning the demo repository](https://raw.githubusercontent.com/m3xXmo0/repovet/main/docs/demo.gif)](https://github.com/m3xXmo0/repovet-demo)
+---
 
-## Evidence, in short
+## Actionable Output & Formats
 
-These are small gap lists that show where repovet is blind, not detection rates. The
-reconstructions and variants were built alongside the rules, so they show what the rules
-are built for, not how well they generalize. The external sets and the benchmark were
-measured with repovet 0.5.0; the reconstructions are scanned again on every test run.
+- **Terminal (`--format text`):** Clear top-level **Risk Verdict** (`BLOCK` / `REVIEW` / `NO FINDINGS`), a 6-scenario matrix (`INSTALL / BUILD / EDITOR / CI / AGENT / GIT`), visual **Attack-Chain Trees** (`entry -> helper -> sink`), separated **Surface Inventory**, and explicit **"Not checked"** coverage reporting.
+- **Machine Formats:** `--format json` (schema 1.5 with `verdict`, `inventory`, `triage`), `--format sarif` (SARIF 2.1.0 with native `codeFlows` for chains), and `--format html` (single self-contained file, zero JavaScript or external resources).
 
-- **Sealed blind list** (30 attack variants and 30 harmless cases, sealed before the first evaluation): 13 rated as expected, 2 detected lower or in another area, 15 of 30 missed; 25 of 30 harmless cases stay below medium.
-- **Older holdout** (42 bypass variants and 24 harmless look-alikes written by a third party; partly independent since 0.4.1): 13 rated as expected, 13 detected lower or in another area, 16 missed; 23 of 24 look-alikes stay below medium.
-- **16 of 16** reconstructions of documented attacks detected, and **60 of 64** hand-written evasion variants of them.
-- **3 of 38** scanned most-starred GitHub repositories had a high or critical finding. These are popular, presumably harmless projects, so every high or critical hit there is a false alarm or worth a manual look.
+---
 
-In every report, read **"Not checked"** first. Details:
-[docs/evidence.md](https://github.com/m3xXmo0/repovet/blob/main/docs/evidence.md).
+## Verification & Benchmarks (`2.0.0`)
 
-## Scope
+- **16/16 documented supply-chain reconstructions & 64/64 evasion variants detected (100%, 0 known gaps)** in ~2.6–5.7 s (vs. 60/64 in 34.0 s on v0.5.2).
+- **Blind Red-Team Evasion Suite (`tests/redteam_evasion/`):** **26/26 attacks detected** across 9 categories (25/26 on first unseen blind run) and **16/16 benign look-alikes clean (0 medium+ false positives)**.
+- **Test Suite:** **977/977 tests passing** (`pytest`), `ruff check .` clean (full zero-execution `banned-api` enforced), `mypy --strict src` clean (50 modules).
 
-<!-- scope:start -->
-repovet checks what a repository can do to you before you run it, and how it declares
-its dependencies: whether a package name is plausible and where a package comes from. It
-does not check whether a pinned version has known vulnerabilities; for that, use
-[pip-audit](https://github.com/pypa/pip-audit),
-[npm audit](https://docs.npmjs.com/cli/commands/npm-audit) or
-[OSV-Scanner](https://github.com/google/osv-scanner). The analysis is offline because
-of this scope: checking a repository must not run anything from it or send anything
-about it elsewhere. repovet never calls a repository safe; it reports what its rules
-detect and lists under "Not checked" what it could not look at.
-<!-- scope:end -->
-
-## Documentation
-
-- [Using repovet](https://github.com/m3xXmo0/repovet/blob/main/docs/usage.md): step-by-step start, installation, all options, menu, `clone`, `diff`, CI
-- [Reports and exit codes](https://github.com/m3xXmo0/repovet/blob/main/docs/reports.md): sample output, text, HTML, JSON, SARIF
-- [What is checked](https://github.com/m3xXmo0/repovet/blob/main/docs/checks.md) and [every rule](https://github.com/m3xXmo0/repovet/blob/main/RULES.md)
-- [Scope and limits](https://github.com/m3xXmo0/repovet/blob/main/docs/limits.md): what is not checked
-- [Trust (GitHub API)](https://github.com/m3xXmo0/repovet/blob/main/docs/trust.md) · [Comparing commits](https://github.com/m3xXmo0/repovet/blob/main/docs/diff.md)
-- [Evidence](https://github.com/m3xXmo0/repovet/blob/main/docs/evidence.md) · [Security model](https://github.com/m3xXmo0/repovet/blob/main/docs/security-model.md) · [FAQ](https://github.com/m3xXmo0/repovet/blob/main/docs/faq.md)
-- [Development](https://github.com/m3xXmo0/repovet/blob/main/docs/development.md) · [Changelog](https://github.com/m3xXmo0/repovet/blob/main/CHANGELOG.md) · [Security policy](https://github.com/m3xXmo0/repovet/blob/main/SECURITY.md)
+See **[MANUAL.md](MANUAL.md)** for full CLI flags, custom Mini-YAML rule syntax, `--online` and `--ai-triage` security guardrails, and **[RULES.md](RULES.md)** for the complete detection catalog.
 
 ## License
 
-MIT, see [LICENSE](https://github.com/m3xXmo0/repovet/blob/main/LICENSE). Copyright (c)
-2026 m3xXmo0.
-
-repovet ships two lists of package names as data (see `src/repovet/data/SOURCES.md`): the
-most downloaded PyPI projects from "top-pypi-packages" by Hugo van Kemenade (CC BY 4.0),
-and the most downloaded npm packages from npm-high-impact by Titus Wormer (MIT).
+MIT — see [LICENSE](LICENSE).

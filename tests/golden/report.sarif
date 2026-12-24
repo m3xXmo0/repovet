@@ -15,10 +15,10 @@
                 "text": "Hidden Unicode tag characters in an AI agent file"
               },
               "fullDescription": {
-                "text": "Unicode tag characters are invisible in editors and on GitHub, but AI models read them as text. They can hide instructions for a coding agent in a file that looks harmless to people (\"ASCII smuggling\")."
+                "text": "Hidden Unicode tag characters in an AI agent file."
               },
               "help": {
-                "text": "Do not let an AI agent work in this repository until the hidden text is removed. Read the decoded text above; do not paste the file into an agent."
+                "text": "Inspect the referenced file before running or opening this repository."
               },
               "defaultConfiguration": {
                 "level": "error"
@@ -26,17 +26,14 @@
               "properties": {
                 "tags": [
                   "security",
-                  "agents",
-                  "unicode",
-                  "prompt-injection"
+                  "agents"
                 ],
                 "precision": "high",
                 "security-severity": "8.0",
                 "severity": "high",
                 "confidence": "high",
                 "category": "danger"
-              },
-              "helpUri": "https://embracethered.com/blog/posts/2024/hiding-and-finding-text-with-unicode-tags/"
+              }
             },
             {
               "id": "RC-AUTO-001",
@@ -44,10 +41,10 @@
                 "text": "npm install lifecycle script present"
               },
               "fullDescription": {
-                "text": "npm, pnpm and yarn run this script automatically when dependencies are installed in this folder, with your user rights and before you have used the project."
+                "text": "npm install lifecycle script present."
               },
               "help": {
-                "text": "Read the script and every file it calls before installing. To install without running scripts, use `npm install --ignore-scripts`."
+                "text": "Inspect the referenced file before running or opening this repository."
               },
               "defaultConfiguration": {
                 "level": "warning"
@@ -55,17 +52,14 @@
               "properties": {
                 "tags": [
                   "security",
-                  "autorun",
-                  "npm",
-                  "install"
+                  "autorun"
                 ],
                 "precision": "high",
                 "security-severity": "5.5",
                 "severity": "medium",
                 "confidence": "high",
                 "category": "danger"
-              },
-              "helpUri": "https://docs.npmjs.com/cli/using-npm/scripts#life-cycle-scripts"
+              }
             }
           ]
         }
@@ -224,6 +218,77 @@
                   "startLine": 2
                 }
               }
+            }
+          ],
+          "codeFlows": [
+            {
+              "message": {
+                "text": "chain-1: auto-run entry point to dangerous code"
+              },
+              "threadFlows": [
+                {
+                  "id": "chain-1",
+                  "locations": [
+                    {
+                      "location": {
+                        "physicalLocation": {
+                          "artifactLocation": {
+                            "uri": "package.json",
+                            "uriBaseId": "SRCROOT"
+                          },
+                          "region": {
+                            "startLine": 3
+                          }
+                        },
+                        "message": {
+                          "text": "Step 1: entry point"
+                        }
+                      },
+                      "nestingLevel": 0,
+                      "executionOrder": 1,
+                      "importance": "essential"
+                    },
+                    {
+                      "location": {
+                        "physicalLocation": {
+                          "artifactLocation": {
+                            "uri": "x.js",
+                            "uriBaseId": "SRCROOT"
+                          },
+                          "region": {
+                            "startLine": 1
+                          }
+                        },
+                        "message": {
+                          "text": "Step 2: helper"
+                        }
+                      },
+                      "nestingLevel": 0,
+                      "executionOrder": 2,
+                      "importance": "important"
+                    },
+                    {
+                      "location": {
+                        "physicalLocation": {
+                          "artifactLocation": {
+                            "uri": "x.sh",
+                            "uriBaseId": "SRCROOT"
+                          },
+                          "region": {
+                            "startLine": 2
+                          }
+                        },
+                        "message": {
+                          "text": "Step 3: dangerous code"
+                        }
+                      },
+                      "nestingLevel": 0,
+                      "executionOrder": 3,
+                      "importance": "essential"
+                    }
+                  ]
+                }
+              ]
             }
           ]
         },
@@ -444,6 +509,7 @@
         "minSeverity": "info",
         "hiddenBelowMinSeverity": 0,
         "facts": {},
+        "verdict": null,
         "disclaimer": "repovet reports only what its 3 rules detect in the checked scope. A missing finding is not proof that the repository is safe."
       },
       "originalUriBaseIds": {

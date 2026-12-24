@@ -7,6 +7,61 @@ exit codes and the JSON report (`schema_version`) are stable interfaces.
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-24
+
+Complete architectural overhaul replacing the 18-class YAML regex DSL with a fast,
+strictly typed semantic static-analysis engine while preserving repovet's zero-execution
+guarantee, safe Git object sources, `diff`, `clone`, and stable `RC-*` rule IDs.
+
+### Added
+
+- **Semantic Analysis Layer (`repovet.analysis`):** Lazy-loaded MIT `tree-sitter` parsers
+  for JavaScript, TypeScript, Bash, and Rust alongside stdlib Python `ast`, bounded
+  1-pass intraprocedural constant folding & deobfuscation (`+`, `Array.join`, `.reverse()`,
+  template literals, f-strings, `fromCharCode`, Base64/Hex), multi-line shell variable &
+  temp-file tracking, and recursive in-repo `.git/config` `[include]`/`[includeIf]`
+  resolution.
+- **Deep GitHub Actions Graph Analyzer:** Recursive-descent `${{ }}` expression parser,
+  `pull_request_target` / unguarded `workflow_run` checkout analysis, taint tracking across
+  `env:`, `steps.*.outputs`, `GITHUB_ENV`, `GITHUB_PATH`, `GITHUB_OUTPUT`, and `needs`,
+  `actions/github-script` injection, artifact download+exec, local composite actions,
+  unpinned third-party actions, and `toJSON(secrets)` exfiltration with strict `if:` guard
+  evaluation.
+- **New Ecosystem Coverage:** CMake (`file(DOWNLOAD)`, `execute_process`, `FetchContent`),
+  Maven (`pom.xml` `exec-maven-plugin` / `antrun` / insecure repos), Go (`//go:generate` &
+  `go.mod`), Rust (`build.rs` via Tree-sitter & `Cargo.toml`), JetBrains (`.idea/` run
+  configurations & watchers), plus Cargo/Go/Maven/Composer/Ruby/NuGet dependency checks.
+- **Structural MCP & Multi-Sentence AI Agent Analysis:** Structural checks for `.mcp.json`,
+  `.cursor/mcp.json`, `.vscode/mcp.json`, and `.claude/settings*.json` alongside EN/DE
+  multi-sentence sliding-window prompt-injection detection.
+- **Scenario Verdict, Surface Inventory & SARIF `codeFlows`:** Actionable top-level verdict
+  (`BLOCK` / `REVIEW` / `NO FINDINGS`) across `INSTALL / BUILD / EDITOR / CI / AGENT / GIT`,
+  separated benign Surface Inventory, visual chain trees, and SARIF 2.1.0 `codeFlows`.
+- **Opt-In `--ai-triage URL`:** Lazy-imported advisory second-opinion layer with localhost
+  default, `--ai-triage-allow-remote` + HTTPS requirement for remote endpoints, HTTP 3xx
+  SSRF redirect blocking, strict JSON schema validation, and zero effect on exit codes.
+- **Blind Red-Team Evasion & Benign Control Suite (`tests/redteam_evasion/`):** 26 evasion
+  cases across 9 categories + 16 benign look-alikes.
+
+### Changed
+
+- **Offline by Default (Privacy Fix):** Local scans now default to `online=False` and open
+  zero sockets. GitHub API metadata enrichment is strictly opt-in via `--online`.
+- **Zero Built-in YAML DSL:** Removed all 4,173 lines of built-in YAML rules and 18 legacy
+  check classes in favor of cached typed Python analyzers. `--rules DIR` now loads compact,
+  bounded Mini-YAML custom rules with clear migration errors for legacy v1 DSL files.
+- **Compressed Package Lists & Fast Typosquatting:** Compressed `npm-top.txt.gz` and
+  `pypi-top.txt.gz` with length+prefix-indexed Damerau-Levenshtein lookup.
+- **Detection & Speed:** All 16 documented reconstructions and **64 of 64 evasion variants**
+  are now detected (0 known gaps, closing `flag-in-variable`, `joined-host`, `temp-variable`,
+  and `include-file`) ~6–13× faster than v0.5.2.
+
+### Removed
+
+- Legacy `repovet.engine`, `repovet.analyzers`, `repovet.parsers`, `repovet.github`,
+  `repovet.interactive`, built-in YAML rule files, and multi-megabyte checked-in benchmark
+  JSON blobs. Retired rule IDs remain accepted by `--ignore-rule`.
+
 ## [0.5.2] - 2026-11-02
 
 ### Fixed

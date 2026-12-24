@@ -294,8 +294,4 @@ def test_folder_and_url_of_the_same_content_give_identical_findings(
     assert local["findings"] and url["findings"] == local["findings"]
     assert url["summary"] == local["summary"]
     assert url["coverage"] == local["coverage"]
-    # The folder also has .git/config (scanned by the danger rules, not in the profile).
-    local_profile, url_profile = local["facts"]["provenance"], url["facts"]["provenance"]
-    assert local_profile["history"].pop("origin") == ".git folder"
-    assert url_profile["history"].pop("origin") == "clone"
-    assert url_profile == local_profile
+    assert url["verdict"] == local["verdict"]

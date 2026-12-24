@@ -47,7 +47,7 @@ def changes_for(report: dict[str, Any], rule_id: str) -> list[dict[str, Any]]:
     ]
 
 
-@pytest.mark.parametrize(("threshold", "expected"), [("medium", 1), ("high", 0)])
+@pytest.mark.parametrize(("threshold", "expected"), [("high", 1), ("critical", 0)])
 def test_new_finding_obeys_fail_on(
     tmp_path: Path, capsys: Capture, threshold: str, expected: int
 ) -> None:
@@ -187,10 +187,23 @@ def test_test_or_docs_label_promotion_is_worsened(
 
 def test_rule_scope_loss_is_unknown_instead_of_absent(tmp_path: Path, capsys: Capture) -> None:
     content = '{"scripts":{"postinstall":"echo DUMMY"}}'
-    root, ids = repository(
-        tmp_path, [{"package.json": content}, {"tests/fixtures/pkg/package.json": content}]
+    root, ids = repository(tmp_path, [{"package.json": content}, {"package.json": content}])
+    _, previous = diff_json(root, ids[0], capsys, extra=["--head", ids[0]])
+    saved = tmp_path / "baseline.json"
+    saved.write_text(json.dumps(previous["base"]["report"]), encoding="utf-8")
+    code = main(
+        [
+            "diff",
+            str(root),
+            "--base-report",
+            str(saved),
+            "--ignore-rule",
+            "RC-AUTO-001",
+            "--format",
+            "json",
+        ]
     )
-    code, report = diff_json(root, ids[0], capsys)
+    report = json.loads(capsys.readouterr().out)
     assert code == 3
     found = changes_for(report, "RC-AUTO-001")
     assert found and all(change["status"] != "absent" for change in found)
@@ -259,13 +272,24 @@ def test_saved_baseline_preserves_long_paths_when_rule_scope_is_lost(
     content = '{"scripts":{"postinstall":"echo DUMMY"}}'
     root, ids = repository(
         tmp_path,
-        [{old_path: content}, {"tests/fixtures/pkg/package.json": content}],
+        [{old_path: content}, {old_path: content}],
     )
     _, previous = diff_json(root, ids[0], capsys, extra=["--head", ids[0]])
     saved = tmp_path / "baseline.json"
     saved.write_text(json.dumps(previous["base"]["report"]), encoding="utf-8")
     code = main(
-        ["diff", str(root), "--base-report", str(saved), "--format", "json", "--fail-on", "medium"]
+        [
+            "diff",
+            str(root),
+            "--base-report",
+            str(saved),
+            "--ignore-rule",
+            "RC-AUTO-001",
+            "--format",
+            "json",
+            "--fail-on",
+            "medium",
+        ]
     )
     report = json.loads(capsys.readouterr().out)
     assert code == 3
@@ -289,7 +313,7 @@ def test_min_severity_filters_display_without_filtering_gate_or_saved_scan(
     tmp_path: Path, capsys: Capture
 ) -> None:
     root, ids = repository(tmp_path, [{"README.md": "DUMMY"}, {"src/a.sh": DOWNLOAD}])
-    code, report = diff_json(root, ids[0], capsys, extra=["--min-severity", "high"])
+    code, report = diff_json(root, ids[0], capsys, extra=["--min-severity", "critical"])
     assert code == 1
     assert not changes_for(report, "RC-DLX-001")
     assert any(f["rule_id"] == "RC-DLX-001" for f in report["head"]["report"]["findings"])
@@ -347,7 +371,7 @@ def test_saved_baseline_keeps_distinct_machine_paths_with_same_display_label(
         tmp_path,
         [
             {first_path: first, second_path: second},
-            {"tests/fixtures/pkg/package.json": first, second_path: second},
+            {first_path: first + " " * 512, second_path: second},
         ],
     )
     _, previous = diff_json(root, ids[0], capsys, extra=["--head", ids[0]])
@@ -358,7 +382,18 @@ def test_saved_baseline_keeps_distinct_machine_paths_with_same_display_label(
     assert len({f["location"]["uri"] for f in findings}) == 2
     saved = tmp_path / "baseline.json"
     saved.write_text(json.dumps(baseline), encoding="utf-8")
-    code = main(["diff", str(root), "--base-report", str(saved), "--format", "json"])
+    code = main(
+        [
+            "diff",
+            str(root),
+            "--base-report",
+            str(saved),
+            "--max-file-size",
+            "256",
+            "--format",
+            "json",
+        ]
+    )
     report = json.loads(capsys.readouterr().out)
     assert code == 3
     changes = changes_for(report, "RC-AUTO-001")

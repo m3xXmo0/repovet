@@ -13,9 +13,9 @@ from typing import Any
 import pytest
 from jsonschema import Draft4Validator, Draft202012Validator
 
-from helpers import builtin_rules, materialize
+from helpers import materialize
+from repovet.catalog import RuleDef, default_catalog
 from repovet.cli import EXIT_FINDINGS, EXIT_OK, EXIT_USAGE, main
-from repovet.engine.loader import Rule
 from repovet.identity import fingerprint
 from repovet.models import Finding, Location, Severity
 from repovet.report import json_out, sarif
@@ -34,8 +34,8 @@ TASKS = (
 type Capture = pytest.CaptureFixture[str]
 
 
-def sample_rules() -> list[Rule]:
-    return [r for r in builtin_rules().active() if r.id in {"RC-AUTO-001", "RC-AGENT-002"}]
+def sample_rules() -> list[RuleDef]:
+    return [r for r in default_catalog().active() if r.id in {"RC-AUTO-001", "RC-AGENT-002"}]
 
 
 def check_golden(name: str, text: str) -> None:
@@ -231,7 +231,7 @@ def test_cli_json_to_stdout(repo: Path, capsys: Capture) -> None:
         "line": 1,
         "column": None,
     }
-    assert report["scan"]["rules_loaded"] == len(builtin_rules().active())
+    assert report["scan"]["rules_loaded"] == len(default_catalog().active())
     validate_json(report)
 
 
@@ -244,7 +244,7 @@ def test_cli_sarif_to_file(repo: Path, tmp_path: Path, capsys: Capture) -> None:
     report = json.loads(out.read_text(encoding="utf-8"))
     validate_sarif(report)
     run = report["runs"][0]
-    assert len(run["tool"]["driver"]["rules"]) == len(builtin_rules().active())
+    assert len(run["tool"]["driver"]["rules"]) == len(default_catalog().active())
     assert [r["ruleId"] for r in run["results"]] == ["RC-AUTO-023", "RC-AUTO-020"]
 
 

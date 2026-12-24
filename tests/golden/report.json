@@ -292,5 +292,8 @@
     }
   ],
   "facts": {},
-  "disclaimer": "repovet reports only what its 3 rules detect in the checked scope. A missing finding is not proof that the repository is safe."
+  "disclaimer": "repovet reports only what its 3 rules detect in the checked scope. A missing finding is not proof that the repository is safe.",
+  "verdict": null,
+  "inventory": [],
+  "triage": []
 }

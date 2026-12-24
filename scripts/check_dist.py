@@ -25,6 +25,7 @@ SDIST_TOP_LEVEL = {
     "docs",
     "scripts",
     "README.md",
+    "MANUAL.md",
     "RULES.md",
     "LICENSE",
     "CHANGELOG.md",
@@ -38,6 +39,7 @@ SDIST_TOP_LEVEL = {
 }
 SDIST_REQUIRED = {
     "README.md",
+    "MANUAL.md",
     "RULES.md",
     "LICENSE",
     "CHANGELOG.md",
@@ -50,15 +52,16 @@ SDIST_REQUIRED = {
     "docs/agent-skills.md",
     "docs/evidence.md",
     "docs/limits.md",
-    "docs/fp-benchmark.md",
     "tests/reconstructions/README.md",
+    "tests/redteam_evasion/cases.yaml",
     "tests/self-scan-baseline.json",
 }
-# Recorded measurement data stays in Git only: it is several MB and no installed code
-# reads it (the tests that do skip in an sdist).
+# Local/internal notes and oversized benchmark blobs stay out of distributions.
 SDIST_EXCLUDED = {
     "docs/fp-benchmark.json",
     "scripts/corpus-baseline.json",
+    "docs/OVERNIGHT_LOG.md",
+    "docs/V2_ARCHITECTURE.md",
 }
 MAX_WHEEL_BYTES = 1024 * 1024
 MAX_SDIST_BYTES = 2560 * 1024

@@ -39,8 +39,3 @@ variants:
     files:
       .git/config: "[core]\n\trepositoryformatversion = 0\n\tbare = false\n[include]\n\tpath = ../tools/git.inc\n"
       tools/git.inc: "[core]\n\tfsmonitor = \"echo dummy\"\n"
-known_gaps:
-  - variant: include-file
-    reason: >
-      Included config files are not followed. RC-AUTO-031 reports the include as high;
-      the fsmonitor command in the included file is not read as Git config.

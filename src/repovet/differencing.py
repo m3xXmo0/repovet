@@ -7,14 +7,21 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
+from repovet.analysis.ir import REASON_BINARY, reason_too_large
+from repovet.catalog import RuleCatalog
 from repovet.comparison import ComparisonScope, DiffResult, compare_findings
-from repovet.engine.checks.base import REASON_BINARY, reason_too_large
-from repovet.engine.loader import RuleSet
-from repovet.github import target as github_target
 from repovet.limits import Limits
 from repovet.models import CoverageCollector, CoverageStatus, ScanResult
 from repovet.report.json_in import scan_from_data
-from repovet.scanning import ScanOptions, UsageError, _analyze, _prepare, is_url, local_root
+from repovet.scanning import (
+    Prepared,
+    ScanOptions,
+    UsageError,
+    analyze,
+    is_url,
+    local_root,
+    prepare,
+)
 from repovet.sources import gitmeta, revisions
 from repovet.sources.gitobjects import GitObjectError, GitObjects, is_hex_id
 from repovet.sources.gittree import GitTree
@@ -33,6 +40,9 @@ _IMAGE_EXTENSIONS = {
 # Sizes of the BMP info headers (BITMAPCOREHEADER up to BITMAPV5HEADER).
 _BMP_HEADERS = {12, 16, 40, 52, 56, 64, 108, 124}
 _REGULAR_MODES = {"100644", "100755"}
+# Coverage of files whose content was not read: binary or larger than --max-file-size.
+REASON_OVERSIZE = "Files larger than --max-file-size"
+_FILE_SCOPES = {"file", "files", "git:submodules"}
 
 
 @dataclass
@@ -45,7 +55,7 @@ class RevisionReport:
 class ComparedScan:
     base: RevisionReport
     head: RevisionReport
-    rules: RuleSet
+    rules: RuleCatalog
     comparison: DiffResult
     warnings: list[str]
 
@@ -76,22 +86,19 @@ def _stored(path: Path) -> RevisionReport:
 
 
 def _revision(
-    source: gitmeta.GitSource, commit: bytes, rules: RuleSet, limits: Limits, root: Path
+    source: gitmeta.GitSource, commit: bytes, prep: Prepared, root: Path
 ) -> RevisionReport:
+    """One revision, scanned offline (diff never queries GitHub or an AI endpoint)."""
     coverage = CoverageCollector()
     text = commit.decode("ascii")
-    tree = GitTree(source.objects, commit, limits, coverage, f"{root} @ {text}")
-    current = gitmeta.GitSource(source.objects, commit, source.origin, source.shallow)
-    scanned = _analyze(
+    tree = GitTree(source.objects, commit, prep.limits, coverage, f"{root} @ {text}")
+    scanned = analyze(
         tree,
         "local Git revision",
-        rules,
-        limits,
+        prep,
         coverage,
         datetime.now(UTC),
         time.monotonic(),
-        git=current,
-        trust=github_target.setup(None, offline=True, environ={}),
         facts={"source": {"type": "local_git", "commit": text}},
     )
     return RevisionReport(text, scanned.result)
@@ -123,11 +130,12 @@ def _images(
     the first bytes are read, whatever the file size."""
     accepted = {
         (CoverageStatus.SKIPPED, REASON_BINARY),
+        (CoverageStatus.SKIPPED, REASON_OVERSIZE),
         (CoverageStatus.SKIPPED, reason_too_large(limits.max_file_size)),
     }
     gaps: dict[str, set[tuple[CoverageStatus, str]]] = defaultdict(set)
     for item in after.coverage:
-        if item.scope in {"file", "git:submodules"}:
+        if item.scope in _FILE_SCOPES:
             for path in item.paths or item.sample:
                 gaps[path].add((item.status, item.reason))
     flagged = {f.location.path for f in after.findings if f.location is not None}
@@ -152,34 +160,16 @@ def _images(
     return frozenset(images)
 
 
-def _scope_lost(
-    before: ScanResult, after: ScanResult, rules: RuleSet
-) -> frozenset[tuple[str, str]]:
-    left, right = before.snapshot or {}, after.snapshot or {}
-    removed: dict[str, list[str]] = defaultdict(list)
-    added: dict[str, list[str]] = defaultdict(list)
-    for path in left.keys() - right.keys():
-        removed[left[path]].append(path)
-    for path in right.keys() - left.keys():
-        added[right[path]].append(path)
-    renamed = {
-        paths[0]: added[identity][0]
-        for identity, paths in removed.items()
-        if len(paths) == 1 and len(added.get(identity, [])) == 1
-    }
+def _scope_lost(before: ScanResult, rules: RuleCatalog) -> frozenset[tuple[str, str]]:
+    """Base findings whose rule no longer runs, so their absence in Head means nothing.
+    v2 rules have no path filter: a rule that still runs also sees renamed files."""
     lost = set()
     for finding in before.findings:
         if finding.location is None:
             continue
-        path = finding.location.path
-        counterpart = renamed.get(path, path)
         rule = rules.get(finding.rule_id)
-        if (
-            rule is None
-            or rule.deprecated
-            or (counterpart in right and not rule.applies_to(counterpart))
-        ):
-            lost.add((finding.rule_id, path))
+        if rule is None or rule.deprecated:
+            lost.add((finding.rule_id, finding.location.path))
     return frozenset(lost)
 
 
@@ -189,21 +179,23 @@ def compare_revisions(
     if is_url(options.target):
         raise UsageError("diff requires a local Git repository with both revisions available")
     root = local_root(options.target).resolve()
-    rules, limits = _prepare(options)
+    if options.ai_triage:
+        raise UsageError("--ai-triage only applies to repovet scan")
+    prep = prepare(options)
     saved = _stored(base_report) if base_report is not None else None
     selected = saved.commit if saved is not None else base
     if selected is None:
         raise UsageError("diff requires --base or --base-report")
-    with revisions.open_pair(root, selected, head, limits) as pair:
+    with revisions.open_pair(root, selected, head, prep.limits) as pair:
         if saved is not None:
             expected = "40000:" + pair.source.objects.commit(pair.base).tree.decode("ascii")
             if (saved.result.snapshot or {}).get(".") != expected:
                 raise UsageError(
                     "saved baseline snapshot does not match its Git commit; regenerate it"
                 )
-        before = saved or _revision(pair.source, pair.base, rules, limits, root)
-        after = _revision(pair.source, pair.head, rules, limits, root)
-        images = _images(pair.source.objects, before.result, after.result, limits)
+        before = saved or _revision(pair.source, pair.base, prep, root)
+        after = _revision(pair.source, pair.head, prep, root)
+        images = _images(pair.source.objects, before.result, after.result, prep.limits)
     warnings = []
     if before.result.tool_version != after.result.tool_version:
         warnings.append("Saved baseline and Head use different repovet versions")
@@ -216,8 +208,8 @@ def compare_revisions(
         after.result.snapshot or {},
         before.result.coverage,
         after.result.coverage,
-        _scope_lost(before.result, after.result, rules),
+        _scope_lost(before.result, prep.active),
         images,
     )
     comparison = compare_findings(before.result.findings, after.result.findings, scope)
-    return ComparedScan(before, after, rules, comparison, warnings)
+    return ComparedScan(before, after, prep.active, comparison, warnings)

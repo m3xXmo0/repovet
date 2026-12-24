@@ -75,7 +75,13 @@ def test_groups_are_collapsible_and_severe_ones_open() -> None:
     assert "2 places" in text
     assert '<span class="label">test</span>' in text
     assert '<span class="label">part of chain-1</span>' in text
-    assert "<dt>Path</dt><dd>chain-1: <code>package.json:3</code> &rarr; <code>x.js</code>" in text
+    assert (
+        '<dt>Path</dt><dd>chain-1<ol class="chain">'
+        "<li><strong>entry</strong> <code>package.json:3</code></li>"
+        "<li>&rarr; <strong>helper</strong> <code>x.js</code></li>"
+        "<li>&rarr; <strong>sink</strong> <code>x.sh:2</code></li>"
+        "</ol></dd>" in text
+    )
     assert '<p class="action">Do not let an AI coding agent work in it' in text
 
 

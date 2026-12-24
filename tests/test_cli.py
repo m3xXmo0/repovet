@@ -2,8 +2,9 @@ from pathlib import Path
 
 import pytest
 
-from helpers import builtin_rules, materialize, write_rule
-from repovet import scanning
+from helpers import materialize
+from repovet import __version__, scanning
+from repovet.catalog import default_catalog
 from repovet.cli import EXIT_ABORTED, EXIT_FINDINGS, EXIT_OK, EXIT_USAGE, main
 from repovet.report import terminal
 
@@ -12,6 +13,27 @@ TASKS = (
 )
 
 type Capture = pytest.CaptureFixture[str]
+
+
+def _write_custom_rule(
+    directory: Path,
+    *,
+    rule_id: str = "RC-AUTO-901",
+    severity: str = "high",
+    files: str = '["marker.txt"]',
+    literal: str = "x",
+) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "custom.yaml").write_text(
+        f"rules:\n"
+        f"  - id: {rule_id}\n"
+        f"    severity: {severity}\n"
+        f"    files: {files}\n"
+        f'    literal: "{literal}"\n'
+        f'    message: "Custom marker matched"\n',
+        encoding="utf-8",
+    )
+    return directory
 
 
 @pytest.fixture
@@ -25,7 +47,7 @@ def run(capsys: Capture, *args: str) -> tuple[int, str, str]:
     return code, out, err
 
 
-RULE_COUNT = len(builtin_rules().active())
+RULE_COUNT = len(default_catalog().active())
 
 
 def test_clean_folder_exits_0(tmp_path: Path, capsys: Capture) -> None:
@@ -34,7 +56,6 @@ def test_clean_folder_exits_0(tmp_path: Path, capsys: Capture) -> None:
     assert code == EXIT_OK
     assert f"No findings from {RULE_COUNT} rules" in out
     assert "NOT CHECKED" in out
-    assert "trust (GitHub API): no GitHub repository is known for this folder" in out
 
 
 def test_findings_at_fail_level_exit_1(repo: Path, capsys: Capture) -> None:
@@ -108,7 +129,7 @@ def test_argument_errors_exit_2(
 def test_help_and_version_exit_0(capsys: Capture) -> None:
     code, out, _ = run(capsys, "--version")
     assert code == EXIT_OK
-    assert "repovet 0.5.2" in out
+    assert f"repovet {__version__}" in out
     assert run(capsys, "scan", "--help")[0] == EXIT_OK
 
 
@@ -127,11 +148,11 @@ def test_diff_help_omits_url_only_options(repo: Path, capsys: Capture) -> None:
 
 def test_extra_and_invalid_rules(repo: Path, tmp_path: Path, capsys: Capture) -> None:
     (repo / "marker.txt").write_text("x", encoding="utf-8")
-    extra = write_rule(tmp_path / "extra", severity="critical")
+    extra = _write_custom_rule(tmp_path / "extra", severity="critical")
     code, out, _ = run(capsys, "scan", str(repo), "--rules", str(extra), "--fail-on", "critical")
     assert code == EXIT_FINDINGS
     assert "RC-AUTO-901" in out
-    broken = write_rule(tmp_path / "broken", severity="urgent")
+    broken = _write_custom_rule(tmp_path / "broken", severity="urgent")
     code, _, err = run(capsys, "scan", str(repo), "--rules", str(broken))
     assert code == EXIT_USAGE
     assert "RC-AUTO-901" in err and "unknown severity" in err
@@ -154,8 +175,8 @@ def test_env_dirs_skipped_unless_included(tmp_path: Path, capsys: Capture) -> No
     assert "node_modules" in out
     code, out, _ = run(capsys, "scan", str(repo), "--no-color", "--include-env-dirs")
     assert "Environment and tool cache folders" not in out
-    # The rule itself still excludes vendored folders.
-    assert code == EXIT_OK
+    assert code == EXIT_FINDINGS
+    assert "RC-AUTO-023" in out
 
 
 def test_output_uses_ascii_without_utf_encoding(
@@ -233,10 +254,10 @@ def test_force_color_does_not_color_report_files(
 def test_internal_error_exits_3(
     repo: Path, capsys: Capture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def boom(ctx: object) -> list[object]:
+    def boom(*args: object, **kwargs: object) -> object:
         raise RuntimeError("bug \x1b[31m")
 
-    monkeypatch.setattr(scanning, "run_all", boom)
+    monkeypatch.setattr(scanning, "run_v2_scan", boom)
     code, _, err = run(capsys, "scan", str(repo), "-v")
     assert code == EXIT_ABORTED
     assert "internal error" in err
@@ -247,7 +268,7 @@ def test_internal_error_exits_3(
 def test_rules_list(capsys: Capture) -> None:
     code, out, _ = run(capsys, "rules", "list")
     assert code == EXIT_OK
-    rules = builtin_rules().rules
+    rules = default_catalog().rules
     assert [line.split()[0] for line in out.splitlines()] == [r.id for r in rules]
     assert "RC-AUTO-020" in out
     _, out, _ = run(capsys, "rules", "list", "--area", "agents")

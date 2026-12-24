@@ -1,3 +1,3 @@
-"""repovet: static check of an untrusted Git repository before anything from it runs."""
+"""repovet v2 — Static supply-chain and repository security analyzer."""
 
-__version__ = "0.5.2"
+__version__ = "2.0.0"

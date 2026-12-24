@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from gitrepo import CommitSpec, build_repo, local_transport
-from repovet import cli, interactive
+from repovet import cli
 from repovet.cli import EXIT_ABORTED, EXIT_FINDINGS, EXIT_OK, EXIT_USAGE, main
 from repovet.sources import checkout, remote
 from repovet.sources.checkout import CheckoutError, unsafe_component, unsafe_paths
@@ -390,7 +390,7 @@ def served(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def answer(monkeypatch: pytest.MonkeyPatch, text: str | None) -> None:
     """Simulate a terminal (``text`` is typed) or no terminal (None)."""
-    monkeypatch.setattr(interactive, "can_ask", lambda stdin, environ: text is not None)
+    monkeypatch.setattr(cli, "_can_ask", lambda stdin, environ: text is not None)
     monkeypatch.setattr(sys, "stdin", io.StringIO(text or ""))
 
 

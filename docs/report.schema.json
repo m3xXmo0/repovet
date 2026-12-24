@@ -191,6 +191,64 @@
       ],
       "pattern": "^[a-f0-9]{64}$",
       "description": "Effective loaded rules, patterns, file sets and coverage definitions; null only if unavailable."
+    },
+    "verdict": {
+      "description": "repovet 2: overall decision and one status per scenario. Derived from findings, inventory and coverage; never from the AI triage.",
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["overall", "headline", "coverage_incomplete", "scenarios"],
+      "properties": {
+        "overall": {"enum": ["no_findings", "review", "block"]},
+        "headline": {"type": "string"},
+        "coverage_incomplete": {"type": "boolean"},
+        "scenarios": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["scenario", "status", "findings", "surfaces", "reason"],
+            "properties": {
+              "scenario": {"enum": ["install", "build", "editor", "ci", "agent", "git"]},
+              "status": {"enum": ["no_findings", "review", "block"]},
+              "findings": {"type": "integer", "minimum": 0},
+              "surfaces": {"type": "integer", "minimum": 0},
+              "reason": {"type": "string"}
+            }
+          }
+        }
+      }
+    },
+    "inventory": {
+      "description": "repovet 2: active execution and configuration surfaces (facts, not findings).",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["surface", "scenario", "path", "summary", "rule_id"],
+        "properties": {
+          "surface": {"type": "string"},
+          "scenario": {"type": "string"},
+          "path": {"type": "string"},
+          "summary": {"type": "string"},
+          "rule_id": {"type": ["string", "null"]}
+        }
+      }
+    },
+    "triage": {
+      "description": "repovet 2: advisory AI second opinions (only with --ai-triage). Never changes findings, verdict or exit code.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["finding_fingerprint", "rule_id", "opinion", "reason", "advisory"],
+        "properties": {
+          "finding_fingerprint": {"type": "string"},
+          "rule_id": {"type": "string"},
+          "opinion": {"enum": ["likely_malicious", "likely_benign", "unsure"]},
+          "reason": {"type": "string"},
+          "advisory": {"const": true}
+        }
+      }
     }
   },
   "$defs": {

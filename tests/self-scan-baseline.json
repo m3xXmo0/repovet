@@ -1,16 +1,41 @@
 {
   "description": "Findings that repovet's scan of its own repository is expected to report: detection patterns and test data. Written by scripts/self_scan.py --update.",
-  "repovet": "0.4.1",
+  "repovet": "2.0.0",
   "expected": [
     {
-      "rule": "RC-PROV-011",
-      "path": "tests/corpus/README.md",
+      "rule": "RC-BIN-006",
+      "path": "src/repovet/data/npm-top.txt.gz",
       "count": 1
     },
     {
-      "rule": "RC-PROV-011",
-      "path": "tests/rule_cases/provenance.yaml",
-      "count": 3
+      "rule": "RC-BIN-006",
+      "path": "src/repovet/data/pypi-top.txt.gz",
+      "count": 1
+    },
+    {
+      "rule": "RC-DLX-005",
+      "path": "src/repovet/surfaces/behavior.py",
+      "count": 5
+    },
+    {
+      "rule": "RC-OBF-002",
+      "path": "tests/test_v2_analysis.py",
+      "count": 1
+    },
+    {
+      "rule": "RC-OBF-005",
+      "path": "tests/test_v2_behavior_agents.py",
+      "count": 1
+    },
+    {
+      "rule": "RC-OBF-011",
+      "path": "src/repovet/surfaces/behavior.py",
+      "count": 1
+    },
+    {
+      "rule": "RC-OBF-011",
+      "path": "tests/test_v2_analysis.py",
+      "count": 1
     }
   ]
 }

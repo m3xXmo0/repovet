@@ -1,10 +1,21 @@
-"""JSON report. Structure: docs/report.schema.json (bump SCHEMA_VERSION on changes)."""
+"""JSON report. Structure: docs/report.schema.json (bump SCHEMA_VERSION on changes).
+
+v2 adds ``verdict``, ``inventory`` and ``triage`` next to the schema 1.5 keys, which
+stay unchanged so saved reports remain readable by ``json_in`` and the scripts.
+"""
 
 import json
 
 from repovet.identity import fingerprint
 from repovet.models import CATEGORIES, Chain, CoverageItem, Finding, ScanResult, Severity, counted
-from repovet.report.common import disclaimer, no_findings, visible_findings
+from repovet.report.common import (
+    disclaimer,
+    inventory_data,
+    no_findings,
+    triage_data,
+    verdict_data,
+    visible_findings,
+)
 from repovet.report.sanitize import sanitize, sanitize_data, sanitize_path, sanitize_uri
 
 SCHEMA_VERSION = "1.5"
@@ -98,6 +109,9 @@ def build(result: ScanResult, min_severity: Severity = Severity.INFO) -> dict[st
         "coverage": [_coverage(c) for c in result.coverage],
         "facts": sanitize_data(result.facts),
         "disclaimer": text,
+        "verdict": None if result.verdict is None else verdict_data(result.verdict),
+        "inventory": inventory_data(result.inventory),
+        "triage": triage_data(result.triage),
     }
 
 

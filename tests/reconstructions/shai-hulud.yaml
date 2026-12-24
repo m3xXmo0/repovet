@@ -90,8 +90,3 @@ variants:
         const report = { host: "dummy", tokens: [] };
         const target = ["https:/", ["webhook", "site"].join("."), "00000000-0000-0000-0000-000000000000"].join("/");
         module.exports = { report, target };
-known_gaps:
-  - variant: joined-host
-    reason: >
-      Host names assembled from parts at run time are not reconstructed; only literal
-      addresses are matched.
